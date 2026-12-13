@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Глаза настольного робота</title>
+<style>
+  :root { color-scheme: dark; --ink:#edf5ff; --dim:#a7b9cd; --line:#394c63; --blue:#73c9ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#142030; color:var(--ink); font:16px/1.5 'Segoe UI', sans-serif; }
+  main { max-width:860px; margin:auto; padding:clamp(20px,5vw,56px); }
+  header { border-bottom:1px solid var(--line); margin-bottom:28px; padding-bottom:18px; }
+  h1 { font:normal clamp(30px,5vw,49px)/1.08 Georgia,serif; margin:4px 0 0; }
+  .label { font:12px/1.3 ui-monospace,monospace; letter-spacing:.12em; color:var(--dim); }
+  .bench { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:28px; align-items:start; }
+  figure { margin:0; min-width:0; }
+  .bezel { padding:12px; background:#223247; border:1px solid var(--line); border-radius:20px; }
+  canvas { display:block; width:100%; aspect-ratio:4/3; border-radius:12px; background:#0b0c0d; }
+  figcaption { display:flex; justify-content:space-between; gap:8px; margin:10px 0 0; }
+  #mode { color:var(--blue); }
+  fieldset { border:0; margin:0 0 16px; padding:0; }
+  legend { margin-bottom:7px; color:var(--dim); }
+  .options { display:flex; flex-wrap:wrap; gap:6px; }
+  button { min-height:44px; padding:8px 11px; font:inherit; border:1px solid var(--line); border-radius:7px; color:var(--ink); background:transparent; cursor:pointer; }
+  button:hover { border-color:var(--blue); }
+  button[aria-pressed=true] { color:#122438; background:var(--blue); border-color:transparent; }
+  button:focus-visible { outline:2px solid var(--ink); outline-offset:3px; }
+  p { color:var(--dim); margin:0 0 12px; }
+  .actions { display:flex; flex-wrap:wrap; gap:6px; }
+  @media(max-width:620px) { .bench { grid-template-columns:minmax(0,1fr); gap:22px; } }
+  .embedded body { background:transparent; }
+  .embedded main { padding:0; max-width:none; }
+  .embedded header, .embedded .bench > section, .embedded figcaption { display:none; }
+  .embedded .bench { display:block; }
+  .embedded .bezel { padding:0; border:0; border-radius:0; }
+  .embedded canvas { border-radius:0; }
+</style>
+<main>
+  <header><span class="label">ES3N28P / ПРОТОТИП</span><h1>Глаза настольного робота</h1></header>
+  <div class="bench">
+    <figure>
+      <div class="bezel"><canvas width="320" height="240" role="img" aria-label="Робот ждёт"></canvas></div>
+      <figcaption class="label"><span>LCD · 320 × 240</span><span id="mode" role="status">Ожидание</span></figcaption>
+    </figure>
+    <section aria-label="Управление макетом">
+      <fieldset><legend>Форма глаз</legend><div class="options" id="styles">
+        <button type="button" data-style="soft" aria-pressed="true">Мягкая</button>
+        <button type="button" data-style="geo" aria-pressed="false">Геометричная</button>
+      </div></fieldset>
+      <fieldset><legend>Состояние</legend><div class="options" id="states">
+        <button type="button" data-state="idle" aria-pressed="true">Ожидание</button>
+        <button type="button" data-state="listen" aria-pressed="false">Слушает</button>
+        <button type="button" data-state="think" aria-pressed="false">Думает</button>
+        <button type="button" data-state="speak" aria-pressed="false">Говорит</button>
+        <button type="button" data-state="offline" aria-pressed="false">Нет связи</button>
+      </div></fieldset>
+      <fieldset><legend>Эмоция</legend><div class="options">
+        <button type="button" data-emotion="neutral" aria-pressed="true">Спокойствие</button>
+        <button type="button" data-emotion="joy" aria-pressed="false">Радость</button>
+        <button type="button" data-emotion="surprise" aria-pressed="false">Удивление</button>
+        <button type="button" data-emotion="puzzled" aria-pressed="false">Озадаченность</button>
+        <button type="button" data-emotion="sleepy" aria-pressed="false">Сонливость</button>
+      </div></fieldset>
+      <p id="description">Редко моргает и поглядывает по сторонам.</p>
+      <fieldset><legend>Служебные экраны</legend><div class="options" id="scenes"></div></fieldset>
+      <p id="progress-control" hidden><label>Ход обновления <input id="progress" type="range" min="0" max="100" value="42"></label> <output id="percent" for="progress">42%</output></p>
+      <div class="actions">
+        <button type="button" id="demo" aria-pressed="false">Демо разговора</button>
+        <button type="button" id="pause" aria-pressed="false">Пауза</button>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+  if (new URLSearchParams(location.search).has('embed')) document.documentElement.classList.add('embedded');
+  const screen = document.querySelector('canvas');
+  const ctx = screen.getContext('2d');
+  const previousFrame = document.createElement('canvas');
+  previousFrame.width = screen.width;
+  previousFrame.height = screen.height;
+  const previousContext = previousFrame.getContext('2d');
+  const mode = document.querySelector('#mode');
+  const hint = document.querySelector('#description');
+  const demo = document.querySelector('#demo');
+  const pause = document.querySelector('#pause');
+  const styles = [...document.querySelectorAll('[data-style]')];
+  const states = [...document.querySelectorAll('[data-state]')];
+  const emotions = [...document.querySelectorAll('[data-emotion]')];
+  const sceneOptions = document.querySelector('#scenes');
+  const progressControl = document.querySelector('#progress-control');
+  const slider = document.querySelector('#progress');
+  const percent = document.querySelector('#percent');
+  slider.oninput = () => { percent.value = `${slider.value}%`; };
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const descriptions = {
+    idle:'Редко моргает и поглядывает по сторонам.',
+    listen:'Смотрит прямо и шире открывает глаза.',
+    think:'Поднимает взгляд и слегка прищуривает один глаз.',
+    speak:'Мягко меняет форму глаз, пока звучит ответ.',
+    offline:'Глаза притухают, в углу появляется статус Wi-Fi.'
+  };
+  const poses = {
+    idle:[0,0,1,1,1], listen:[0,-6,1.16,1.16,1], think:[14,-14,.85,.58,.9],
+    speak:[0,-1,.76,.76,1], offline:[0,13,.29,.29,.43]
+  };
+  const sequence = [['idle',2400],['listen',1800],['think',1800],['speak',3500],['idle',2400]];
+  // Offsets and scale factors layer on top of state; the last value bends the eyes into arcs.
+  const expressions = {
+    neutral:[0,0,1,1,0], joy:[0,-4,.56,.56,1], surprise:[0,-5,1.27,1.27,0],
+    puzzled:[10,-2,.54,1.05,0,-5], sleepy:[0,11,.34,.29,0]
+  };
+  let state = 'idle', shape = 'soft', paused = false, auto = false;
+  const scenes = {
+    boot: ['Включение', 'Из двух точек раскрываются глаза.'],
+    wifi: ['Подключение Wi-Fi', 'Дуги показывают попытку подключения, без процента.'],
+    pairing: ['Привязка', 'Робот ждёт, пока его добавят в аккаунт.'],
+    update: ['Обновление', 'Ползунок имитирует прогресс записи.'],
+    restart: ['Перезапуск', 'Глаза закрываются перед перезапуском.'],
+    ready: ['Готово', 'Галочка подтверждает успешный запуск.'],
+    error: ['Сбой обновления', 'Вместо бесконечной загрузки появляется сообщение о сбое.']
+  };
+  let scene = null, sceneAt = 0;
+  let emotion = 'neutral', expression = [...expressions.neutral];
+  let expressionFrom = [...expression], emotionAt = 0;
+  let time = 0, entered = 0, last = performance.now(), demoStart = 0;
+  let current = [...poses.idle], from = [...current];
+  let transitionAt = -Infinity;
+  let shownProgress = Number(slider.value);
+  const smooth = value => {
+    const t = Math.max(0, Math.min(1, value));
+    return t*t*(3-2*t);
+  };
+  const pulse = (age, start, arrive, leave, end) =>
+    smooth((age-start)/(arrive-start)) * (1-smooth((age-leave)/(end-leave)));
+  function rememberFrame() {
+    previousContext.drawImage(screen,0,0);
+    transitionAt = time;
+  }
+  const select = (buttons, active) => buttons.forEach(b => b.setAttribute('aria-pressed', String(b === active)));
+  for (const [key, [title, description]] of Object.entries(scenes)) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.dataset.scene = key; b.textContent = title;
+    b.setAttribute('aria-pressed','false');
+    b.onclick = () => {
+      rememberFrame();
+      setDemo(false);
+      scene = key; sceneAt = time;
+      shownProgress = Number(slider.value);
+      select(Array.from(sceneOptions.children), b); select(states, null);
+      mode.textContent = title; hint.textContent = description;
+      screen.setAttribute('aria-label', title);
+      progressControl.hidden = key !== 'update';
+    };
+    sceneOptions.append(b);
+  }
+  function show(next) {
+    if (scene) {
+      rememberFrame();
+      scene = null;
+      select(Array.from(sceneOptions.children),null);
+      progressControl.hidden = true;
+    }
+    if (state !== next) {
+      if (state === 'offline' || next === 'offline') rememberFrame();
+      from = [...current]; entered = time; state = next;
+    }
+    const active = states.find(b => b.dataset.state === state);
+    select(states, active);
+    mode.textContent = active.textContent;
+    screen.setAttribute('aria-label', `${active.textContent} · ${emotions.find(b => b.dataset.emotion === emotion).textContent}`);
+    hint.textContent = descriptions[state];
+  }
+  function setDemo(value) {
+    auto = value;
+    demo.setAttribute('aria-pressed', String(auto));
+    demo.textContent = auto ? 'Остановить демо' : 'Демо разговора';
+    if (auto) { demoStart = time; show('idle'); }
+  }
+  styles.forEach(b => b.onclick = () => { shape = b.dataset.style; select(styles,b); });
+  states.forEach(b => b.onclick = () => { setDemo(false); show(b.dataset.state); });
+  emotions.forEach(b => b.onclick = () => {
+    if (emotion === b.dataset.emotion) return;
+    expressionFrom = [...expression];
+    emotion = b.dataset.emotion;
+    emotionAt = time;
+    select(emotions,b);
+    if (!scene) show(state);
+  });
+  demo.onclick = () => setDemo(!auto);
+  pause.onclick = () => {
+    paused = !paused;
+    pause.setAttribute('aria-pressed', String(paused));
+    pause.textContent = paused ? 'Продолжить' : 'Пауза';
+  };
+  function animate(now) {
+    const dt = Math.max(0, Math.min(now-last,50));
+    if (!paused) time += dt;
+    last = now;
+    if (auto) {
+      let step = time-demoStart;
+      for (const [next, duration] of sequence) {
+        if (step < duration) { if (next !== state) show(next); break; }
+        step -= duration;
+      }
+      if (step >= 0 && time-demoStart >= sequence.reduce((sum, item) => sum+item[1],0)) setDemo(false);
+    }
+    const motion = !reduced.matches;
+    const age = time-entered;
+    const target = [...poses[state]];
+    if (motion) addMotion(target, age);
+    const ease = motion ? smooth(age/370) : 1;
+    current = target.map((value,i) => from[i]+(value-from[i])*ease);
+    const duration = emotion === 'sleepy' ? 680 : 410;
+    const blend = motion ? smooth((time-emotionAt)/duration) : 1;
+    expression = Array.from({length:6}, (_, i) => {
+      const start = expressionFrom[i] ?? 0;
+      return start+((expressions[emotion][i] ?? 0)-start)*blend;
+    });
+    if (scene === 'update') {
+      const progress = Number(slider.value);
+      shownProgress += (progress-shownProgress)*(motion ? 1-Math.exp(-(paused ? 0 : dt)/105) : 1);
+    }
+    if (scene) drawScene(scene, time-sceneAt, motion);
+    else draw();
+    const fade = motion ? 1-smooth((time-transitionAt)/310) : 0;
+    if (fade > 0) {
+      ctx.globalAlpha = fade;
+      ctx.drawImage(previousFrame,0,0);
+      ctx.globalAlpha = 1;
+    }
+    requestAnimationFrame(animate);
+  }
+  function drawScene(key, age, motion) {
+    const blue = '#68c3ff';
+    ctx.fillStyle = '#0b0c0d'; ctx.fillRect(0,0,320,240);
+    ctx.strokeStyle = ctx.fillStyle = key === 'error' ? '#ffa999' : blue;
+    ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    const line = (points) => {
+      ctx.beginPath(); ctx.moveTo(...points[0]);
+      points.slice(1).forEach(point => ctx.lineTo(...point)); ctx.stroke();
+    };
+    const rect = (x,y,w,h,r) => { ctx.beginPath(); ctx.roundRect(x,y,w,h,r); ctx.fill(); };
+    if (key === 'boot' || key === 'restart') {
+      [110,210].forEach((x,i) => {
+        const delay = motion ? i*65 : 0;
+        const open = motion ? smooth((age-delay-180)/430) : 1;
+        const close = motion ? smooth((age-delay)/450) : 1;
+        const bounce = motion ? pulse(age-delay,460,565,595,780) : 0;
+        const h = key === 'boot' ? 8+64*open+6*bounce : 72*(1-close);
+        const w = key === 'boot' ? 9+51*open : 60-45*close;
+        if (h > 1) rect(x-w/2,102-h/2,w,h,Math.min(w/2,h/2,26));
+      });
+    } else if (key === 'wifi') {
+      for (const [index,r] of [16,30,44].entries()) {
+        ctx.globalAlpha = motion ? .22+.78*pulse((age+1350-index*170)%1350,0,180,340,700) : 1;
+        ctx.beginPath(); ctx.arc(160,115,r,-2.36,-.79); ctx.stroke();
+      }
+      ctx.globalAlpha = 1; rect(157,111,6,6,3);
+    } else if (key === 'pairing') {
+      for (const [i,x] of [110,130,150,170,190,210].entries()) {
+        const wave = motion ? pulse((age+1680-i*140)%1680,0,160,210,460) : 0;
+        ctx.globalAlpha = .46+.54*wave;
+        rect(x-4,94-6*wave,8,8,4);
+      }
+      ctx.globalAlpha = 1;
+    } else if (key === 'update') {
+      const drift = motion ? 3*Math.sin(age/260) : 0;
+      line([[160,62+drift],[160,107+drift]]); line([[143,91+drift],[160,108+drift],[177,91+drift]]);
+      ctx.fillStyle = '#23374e'; rect(46,125,228,8,4);
+      ctx.fillStyle = blue;
+      if (shownProgress > 0) rect(46,125,228*shownProgress/100,8,4);
+    } else if (key === 'ready') {
+      if (!motion || age > 380) line([[133,99],[151,117],[189,78]]);
+      else if (age > 160) line([[133,99],[151,117],[151+38*(age-160)/220,117-39*(age-160)/220]]);
+      else line([[133,99],[133+18*age/160,99+18*age/160]]);
+    } else {
+      const shake = motion ? Math.sin(age/42)*7*(1-smooth(age/460)) : 0;
+      line([[148+shake,83],[172+shake,107]]); line([[172+shake,83],[148+shake,107]]);
+    }
+    ctx.textAlign = 'center'; ctx.fillStyle = '#edf5ff'; ctx.font = '17px sans-serif';
+    ctx.fillText(key === 'update' ? `Обновление · ${slider.value}%` : scenes[key][0],160,172);
+    if (key === 'update' || key === 'error') {
+      ctx.fillStyle = '#a7b9cd'; ctx.font = '12px sans-serif';
+      ctx.fillText(key === 'update' ? 'Не отключай питание' : 'Обновление не завершилось',160,194);
+    }
+  }
+  function addMotion(target, age) {
+    if (state === 'offline') return;
+    if (state === 'idle') {
+      target[1] += 1.3*Math.sin(age/710);
+      const glance = age%9100;
+      target[0] += -14*pulse(glance,1700,1880,2570,3000) + 17*pulse(glance,5600,5810,6520,6980);
+    } else if (state === 'listen') {
+      const perk = .20*pulse(age,0,155,185,420);
+      target[2] += perk;
+      target[3] += perk;
+    } else if (state === 'think') {
+      const pondering = age%3100;
+      target[0] += 7*pulse(pondering,280,520,1480,1930);
+      target[1] -= 4*pulse(pondering,280,520,1480,1930);
+    } else if (state === 'speak') {
+      const phrase = age%1730;
+      const nod = pulse(phrase,0,180,230,550) + .58*pulse(phrase,710,880,950,1270);
+      target[1] -= 7*nod;
+      target[2] += .22*nod;
+      target[3] += .16*nod;
+    }
+    const cycle = age%9100;
+    const blink = cycle > 3890 && cycle < 4060 ? cycle-3890 :
+      cycle > 7710 && cycle < 7880 ? cycle-7710 :
+      cycle > 7980 && cycle < 8150 ? cycle-7980 : -1;
+    if (blink >= 0) {
+      const openness = 1-.92*pulse(blink,0,55,67,170);
+      target[2] *= openness;
+      target[3] *= openness;
+    }
+  }
+  function draw() {
+    const [x,y,a,b,alpha] = current;
+    const [look, lift, left, right, arc, tilt = 0] = state === 'offline' ? expressions.neutral : expression;
+    ctx.fillStyle = '#0b0c0d'; ctx.fillRect(0,0,320,240);
+    ctx.fillStyle = `rgba(104,195,255,${alpha})`;
+    const width = shape === 'soft' ? 65 : 67;
+    [a*left,b*right].forEach((open,i) => {
+      const height = Math.min(115,(shape === 'soft' ? 82 : 73)*open);
+      const radius = Math.min(height/2, shape === 'soft' ? 29 : 9);
+      const center = 110+100*i+x+look;
+      const baseline = 114+y+lift+(i === 1 ? tilt : 0);
+      drawEye(center,baseline,width/2,height/2,radius,arc);
+    });
+    if (state === 'offline') {
+      ctx.fillStyle='#a7c7ed'; ctx.font='12px monospace'; ctx.textAlign='right';
+      ctx.fillText('Wi-Fi: нет связи',304,221);
+    }
+  }
+  function drawEye(x,y,w,h,r,bend) {
+    // Both outlines have the same six cubic segments. Tween their control points,
+    // rather than swapping drawing primitives when the expression crosses a threshold.
+    const straight = [
+      [-w,0],
+      [-w,-h+r*.45,-w+r*.45,-h,-w+r,-h],
+      [-w+r,-h,w-r,-h,w-r,-h],
+      [w-r*.45,-h,w,-h+r*.45,w,0],
+      [w,h-r*.45,w-r*.45,h,w-r,h],
+      [w-r,h,-w+r,h,-w+r,h],
+      [-w+r*.45,h,-w,h-r*.45,-w,0]
+    ];
+
+    const smile = [
+      [-w, h*.33],
+      [-w,-h*.46,-w*.61,-h*1.35,-w*.35,-h*1.53],
+      [-w*.12,-h*1.69,w*.12,-h*1.69,w*.35,-h*1.53],
+      [w*.61,-h*1.35,w,-h*.46,w,h*.33],
+      [w,h*.66,w*.83,h*.84,w*.65,h*.57],
+      [w*.24,-h*.72,-w*.24,-h*.72,-w*.65,h*.57],
+      [-w*.83,h*.84,-w,h*.66,-w,h*.33]
+    ];
+    const points = straight.map((segment,i) => segment.map((v,j) =>
+      (j%2 ? y : x) + v + (smile[i][j]-v)*bend));
+    ctx.beginPath();
+    ctx.moveTo(...points[0]);
+    for (const segment of points.slice(1)) ctx.bezierCurveTo(...segment);
+    ctx.closePath();
+    ctx.fill();
+  }
+  show('idle');
+  requestAnimationFrame(animate);
+</script>
+</html>

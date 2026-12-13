@@ -1,0 +1,38 @@
+name: SSH reachability from GitHub
+on: workflow_dispatch
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check Oracle SSH banner
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import socket
+          import time
+
+          successes = 0
+          for attempt in range(1, 5):
+              started = time.monotonic()
+              phase = "TCP"
+              try:
+                  with socket.create_connection(("92.5.236.71", 22), timeout=5) as conn:
+                      phase = "SSH banner"
+                      conn.settimeout(4)
+                      with conn.makefile("rb") as stream:
+                          for _ in range(8):
+                              line = stream.readline(256)
+                              if not line or line.startswith(b"SSH-"):
+                                  break
+                      if not line.startswith(b"SSH-2.0-"):
+                          raise ValueError("no SSH-2.0 banner")
+                  successes += 1
+                  print(f"{attempt}: SSH banner received in {time.monotonic() - started:.2f}s", flush=True)
+              except (OSError, ValueError) as error:
+                  print(f"{attempt}: {phase}: {error}", flush=True)
+              time.sleep(1)
+          print(f"{successes}/4 SSH banners received")
+          raise SystemExit(0 if successes == 4 else 1)
+          PY

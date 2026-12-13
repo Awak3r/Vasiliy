@@ -1,0 +1,15 @@
+[Unit]
+Description=Vasiliy local GigaAM speech recognition
+Before=vasiliy-voice.service
+
+[Service]
+User=vasiliy
+WorkingDirectory=/opt/vasiliy/asr
+ExecStart=/opt/vasiliy/asr/venv/bin/python gigaam_worker.py
+Restart=on-failure
+RestartSec=2
+MemoryMax=768M
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

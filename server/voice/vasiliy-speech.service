@@ -1,0 +1,16 @@
+[Unit]
+Description=Vasiliy Silero VAD and Eugene TTS
+
+[Service]
+User=vasiliy
+WorkingDirectory=/opt/vasiliy/tts/eugene
+ExecStart=/opt/vasiliy/tts/eugene/venv/bin/python -B speech_worker.py
+Restart=on-failure
+RestartSec=2
+MemoryMax=800M
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,83 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Василий · Мимика</title>
+<style>
+:root{color-scheme:dark;--blue:#68c3ff;--dim:#a1b3c4;--line:#32404f}*{box-sizing:border-box}body{margin:0;background:#101821;color:#edf4fa;font:15px/1.45 'Segoe UI',Arial,sans-serif}main{max-width:1080px;margin:auto;padding:clamp(14px,3vw,38px)}header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px}header{border-bottom:1px solid var(--line);padding-bottom:16px;margin-bottom:22px}h1{font:normal 32px Georgia,serif;margin:0}small,code,footer{color:var(--dim);font:12px Consolas,monospace}h2{font-size:17px;font-weight:600;margin:0}section{min-width:0}.desk{display:grid;grid-template-columns:1fr 1.08fr;gap:clamp(18px,3vw,40px)}#screen{display:block;width:100%;background:#0b0c0d;border-radius:14px;outline:1px solid #36414a;cursor:pointer}button,select{font:inherit;color:inherit;cursor:pointer;background:#192530;border:1px solid var(--line);border-radius:8px;min-height:44px;padding:8px 12px}button:hover,select:hover{border-color:#7490a6}button:focus-visible,select:focus-visible{outline:2px solid white}button[aria-pressed=true]{background:#193951;border-color:var(--blue);color:#b5e3ff}#library{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}#library button{padding:6px 0 9px;font-size:13px}#library canvas{display:block;width:84px;max-width:90%;margin:auto}#library small{grid-column:1/-1;margin:10px 0 3px;text-transform:uppercase;letter-spacing:.1em}.caption{margin:14px 0 8px}.caption h2{font-size:21px}#line{font:21px/1.35 Georgia,serif;min-height:2.8em;margin:10px 0 16px;color:#d9e7f4}#play{background:var(--blue);color:#082134;font-weight:600;border:none;min-width:105px}select{flex:1;min-width:0}#track{display:flex;gap:5px;margin:8px 0 14px}#track button{position:relative;flex:1;border:0;background:none;border-radius:0;padding:10px 0 0;font-size:12px;color:var(--dim)}#track button:before,#track button:after{content:'';background:var(--line);position:absolute;top:6px;height:3px;left:0;width:100%}#track button:after{width:var(--p,0%);background:var(--blue)}#track button.current{color:var(--blue)}label{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:14px;cursor:pointer}input{accent-color:var(--blue);width:17px;height:17px}.tools{flex-wrap:wrap}.tools button{font-size:13px}footer{border-top:1px solid var(--line);margin-top:22px;padding-top:14px;line-height:1.6;flex-wrap:wrap}#speed{flex:none;font-size:13px}#library small:first-child{margin-top:0}@media(max-width:820px){.desk{grid-template-columns:1fr}main{max-width:580px}#screen{max-height:39vh;object-fit:contain}header{margin-bottom:14px;padding-bottom:10px}h1{font-size:26px}#line{font-size:18px;margin:5px 0 10px}.caption{margin:9px 0 0}#track{margin-bottom:4px}#library button{font-size:12px}}@media(max-width:370px){#library{grid-template-columns:1fr 1fr}#track button{font-size:10px}header small{font-size:10px}}
+</style>
+<main><header><h1>Василий <span style="color:var(--blue)">/</span> Мимика</h1><small>320 × 240 · ПРОТОТИП</small></header>
+<div class="desk"><section><canvas id="screen" width="640" height="480" title="Нажми, чтобы моргнуть" aria-label="Глаза Василия"></canvas>
+<div class="row caption"><h2 id="title"></h2><code id="tag"></code></div><div id="line" aria-live="polite"></div>
+<div class="row"><select id="scene" aria-label="Сценарий"></select><button id="play">▶ Играть</button></div><div id="track"></div>
+<div class="row tools"><label><input type="checkbox" id="live" checked>Движения</label><label><input type="checkbox" id="loop">Повтор</label><select id="speed" aria-label="Скорость"><option value="0.5">0,5×</option><option selected value="1">1×</option><option value="1.5">1,5×</option></select><button id="blink">Моргнуть</button></div></section>
+<section id="library" aria-label="Выражения глаз"></section></div><footer><span>← → Выражение · Пробел — пуск / пауза</span><span>Реплики без звука · Плата не подключается</span></footer></main>
+<script>
+const $=id=>document.getElementById(id), sin=Math.sin,clamp=x=>Math.max(0,Math.min(1,x)),ease=x=>x*x*(3-2*x);
+// Horizontal offset, lift, left/right opening, bend, right offset, inward slope, lid cut, bounce.
+const faces={
+neutral:['Спокойствие','Я здесь, слушаю.',0,0,1,1,0,0,0,0,0],
+happy:['Радость','Красавчик! Я знал, что ты сможешь.',0,-4,.56,.56,1,0,0,0,0],
+surprised:['Удивление','Да ладно! С первой попытки?',0,-5,1.27,1.27,0,0,0,0,0],
+thinking:['Раздумье','Так, дай секунду…',10,-2,.54,1.05,0,-5,0,0,0],
+sleepy:['Сонливость','Спокойной ночи. До завтра.',0,11,.34,.29,0,0,0,0,0],
+sad:['Грусть','Жаль. Ты ведь так готовился.',0,13,.62,.62,-.38,0,-.28,.22,0],
+angry:['Злость','Эй, так нечестно!',0,-1,.87,.87,0,0,.18,.94,0],
+skeptical:['Скепсис','И кот сам нажал «Удалить»?',-11,3,.31,.91,0,-10,.09,.32,0],
+proud:['Гордость','А ведь сам разобрался. Горжусь тобой.',0,-10,.65,.65,.48,0,-.06,.05,0],
+wink:['Подмигивание','Ладно, это останется между нами.',5,0,.94,.13,.12,3,0,0,0],
+worried:['Тревога','Ты-то сам в порядке?',0,-3,1.02,1.02,0,0,-.18,-.61,0],
+embarrassed:['Смущение','Ой. Это я перепутал.',-19,15,.46,.52,-.28,5,0,0,0],
+excited:['Восторг','Ура! Давай ещё раз!',0,-8,.93,.93,.85,0,0,0,6],
+serious:['Серьёзность','Погоди. Давай сначала всё проверим.',0,0,.73,.73,0,0,0,.51,0],
+curious:['Любопытство','И что было дальше?',13,-9,1.21,.83,0,11,0,0,0],
+confused:['Недоумение','Стой, а как это получилось?',-6,8,.74,.42,-.21,-16,-.12,.12,0],
+laughing:['Смех','Всё, не могу. Ну ты выдал!',0,2,.43,.43,1,0,0,0,5],
+relaxed:['Покой','Хорошо сидим.',0,6,.39,.39,-.77,0,0,0,0]};
+const scenes={
+'Сдал экзамен':[['thinking','Так, ну и как экзамен?',2100],['surprised','На пять?!',1150],['happy','Вот это да!',1550],['proud','Я видел, сколько ты готовился. Заслужил.',3300]],
+'Разбил телефон':[['surprised','Ого…',1150],['worried','А ты сам цел? Руки не порезал?',2750],['relaxed','Ну и хорошо.',1500],['wink','А экран поменяем.',1750]],
+'Кот и домашка':[['curious','А куда делась домашка?',2100],['skeptical','Кот удалил?',1850],['laughing','Всё, я сдаюсь!',1800],['wink','В следующий раз заведи коту отдельный аккаунт.',3400]],
+'Ошибка Василия':[['confused','Погоди, сегодня вторник?',2200],['embarrassed','Ой, я дни перепутал.',2200],['serious','Значит, сдавать уже завтра.',2400]],
+'Проиграли матч':[['angry','Как это гол не засчитали?!',2100],['sad','Обидно, конечно.',1950],['serious','Давай глянем повтор вместе.',2550]],
+'Перед сном':[['excited','Ещё одну партию?',1700],['neutral','Хотя уже поздно.',1800],['sleepy','Спокойной ночи.',2400],['relaxed','До завтра.',2000]]};
+const keys=Object.keys(faces),pose=k=>faces[k].slice(2),buttons={};
+function draw(canvas,p,open=1,x=0,y=0,mini=false){
+ const c=canvas.getContext('2d');c.resetTransform();c.clearRect(0,0,canvas.width,canvas.height);
+ if(mini){c.scale(.73,.73);c.translate(-45,-58)}else c.scale(2,2);
+ c.fillStyle='#68c3ff';
+ for(let i=0;i<2;i++){
+ const h=Math.min(57.5,Math.max(2,41*p[2+i]*open)),r=Math.min(29,h),arc=p[4],cx=110+i*100+p[0]+x,cy=114+p[1]+i*p[5]+y;
+ c.beginPath();
+ for(const side of [-1,1])for(let j=0;j<=100;j++){
+ const u=side*(1-j/50),v=u*(i?-1:1),corner=Math.max(0,32.5*Math.abs(u)-32.5+r),edge=h-r+Math.sqrt(Math.max(0,r*r-corner*corner));
+ const mid=cy+h*(arc*(1.47*u*u-.92)+p[6]*v),span=edge*(1-.53*Math.abs(arc));
+ const lid=cy+h*(-.88+Math.abs(p[7])*.96+p[7]*v*.77);
+ const top=p[7]?Math.max(mid-span,Math.min(mid+span,lid)):mid-span;
+ c.lineTo(cx+32.5*u,side<0?top:mid+span);
+ }c.closePath();c.fill();
+ }}
+let key='curious',current=pose(key),from=current,target=current,age=0,clock=0,blink=-1000,step=-1,elapsed=0,running=false,last=performance.now();
+function select(k,text){key=k;from=current;target=pose(k);age=0;$('title').textContent=faces[k][0];$('tag').textContent=k;$('line').textContent=text||faces[k][1];for(const id of keys)buttons[id].setAttribute('aria-pressed',id===k)}
+function manual(k){running=false;step=-1;elapsed=0;select(k);update()}
+for(const [i,k] of keys.entries()){
+ if([0,5].includes(i)){const label=document.createElement('small');label.textContent=i?'Новые выражения':'Сейчас на плате';$('library').append(label)}
+ const b=document.createElement('button'),cv=document.createElement('canvas');cv.width=168;cv.height=84;draw(cv,pose(k),1,0,0,true);b.append(cv,faces[k][0]);b.title=k;b.onclick=()=>manual(k);buttons[k]=b;$('library').append(b);
+}
+for(const name in scenes)$('scene').add(new Option(name,name));
+const script=()=>scenes[$('scene').value];
+function update(){ $('play').textContent=running?'Ⅱ Пауза':step<0?'▶ Играть':'▶ Дальше';[...$('track').children].forEach((b,i)=>{b.classList.toggle('current',i===step);b.style.setProperty('--p',(i<step?100:i===step?100*elapsed/script()[i][2]:0)+'%')})}
+function go(i){step=i;elapsed=0;select(...script()[i]);update()}
+function setup(){ $('track').replaceChildren();script().forEach(([k,line],i)=>{const b=document.createElement('button');b.textContent=faces[k][0];b.title=line;b.onclick=()=>{running=true;go(i)};$('track').append(b)})}
+$('scene').onchange=()=>{setup();running=true;go(0)};
+$('play').onclick=()=>{running=!running;if(step<0)go(0);update()};
+$('screen').onclick=$('blink').onclick=()=>blink=clock;
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;$('live').checked=!reduced;
+function frame(now){const dt=Math.min(250,now-last)*Number($('speed').value);last=now;
+ if(running){elapsed+=dt;if(elapsed>=script()[step][2]){if(step+1<script().length)go(step+1);else if($('loop').checked)go(0);else manual('neutral')}update()}
+ if(step<0||running){clock+=dt;age+=dt}else if(clock-blink<170)clock+=dt
+ const t=ease(clamp(age/(reduced?80:key==='sleepy'?680:410)));current=target.map((n,i)=>from[i]+t*(n-from[i]));
+ const live=$('live').checked,phase=clock%9100,nod=sin(age/265)*ease(clamp(age/370));let open=1,x=0,y=0;
+ if(live){y=2*sin(clock/650)+current[8]*sin(age/(key==='laughing'?53:94));if(step>=0){open=1-.23*ease(clamp(age/370))+.108*nod;y-=3*nod}else{x=3*sin(clock/715);if(key==='neutral')x+=-13*sin(Math.PI*clamp((phase-1700)/1300))+16*sin(Math.PI*clamp((phase-5600)/1300))}
+ for(const start of [3890,7710,7980])if(phase>=start&&phase<start+170)open*=1-.92*sin(Math.PI*(phase-start)/170)}
+ if(clock-blink<170)open*=1-.92*sin(Math.PI*(clock-blink)/170);
+ draw($('screen'),current,open,x,y);}
+document.onkeydown=e=>{if(e.target.tagName==='SELECT'||e.altKey||e.ctrlKey)return;if(e.code==='Space'&&e.target===document.body){e.preventDefault();$('play').click()}if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();manual(keys[(keys.indexOf(key)+(e.key==='ArrowRight'?1:-1)+keys.length)%keys.length])}};
+setup();manual(key);frame(performance.now());setInterval(()=>frame(performance.now()), 1000/40);
+</script></html>

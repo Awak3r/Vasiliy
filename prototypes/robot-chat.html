@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Василий · Чат</title>
+<style>
+  :root { color-scheme:dark; --blue:#73c9ff; --ink:#edf5ff; --dim:#a7b9cd; --line:#394c63; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#142030; color:var(--ink); font:16px/1.5 'Segoe UI',sans-serif; }
+  main { max-width:1100px; margin:auto; padding:clamp(16px,5vw,56px); }
+  header { padding-bottom:16px; border-bottom:1px solid var(--line); margin-bottom:22px; }
+  h1 { margin:2px 0 0; font:normal clamp(30px,5vw,47px)/1.1 Georgia,serif; }
+  .meta, figcaption { color:var(--dim); font:12px/1.4 ui-monospace,monospace; }
+  .desk { display:grid; grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr); gap:clamp(16px,4vw,36px); align-items:start; }
+  figure { margin:0; min-width:0; }
+  iframe { display:block; width:100%; aspect-ratio:4/3; border:0; border-radius:13px; overflow:hidden; background:#0b0c0d; }
+  figcaption { display:flex; justify-content:space-between; margin-top:10px; }
+  #mode { color:var(--blue); }
+  .chat { min-width:0; border:1px solid var(--line); border-radius:13px; overflow:hidden; background:#101a28; }
+  .bar, form { padding:12px; display:flex; align-items:center; gap:10px; }
+  .bar { justify-content:space-between; border-bottom:1px solid var(--line); }
+  #history { height:clamp(200px,40vh,390px); overflow:auto; padding:12px 16px; }
+  #history p { margin:0 0 14px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .who { display:block; font-size:12px; color:var(--blue); }
+  .empty { color:var(--dim); }
+  form { border-top:1px solid var(--line); align-items:end; }
+  textarea, button { font:inherit; border:1px solid var(--line); border-radius:7px; color:var(--ink); }
+  textarea { min-width:0; width:100%; resize:vertical; padding:9px; background:#142030; min-height:44px; }
+  button { min-height:44px; padding:7px 12px; background:transparent; cursor:pointer; }
+  button[type=submit] { background:var(--blue); color:#122438; border-color:transparent; }
+  button:disabled { opacity:.55; cursor:default; }
+  button:focus-visible, textarea:focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
+  #error { margin:0; padding:0 12px 12px; color:#ffb5a6; }
+  @media(max-width:680px) { .desk { grid-template-columns:minmax(0,1fr); } figure { width:min(100%,300px); } }
+  @media(max-width:370px) { form { align-items:stretch; flex-direction:column; } }
+</style>
+<main>
+  <header><span class="meta">ВИРТУАЛЬНЫЙ РОБОТ</span><h1>Василий</h1></header>
+  <div class="desk">
+    <figure>
+      <iframe id="eyes" src="/robot-eyes.html?embed" title="Синие глаза робота"></iframe>
+      <figcaption><span>БЕЗ ОЗВУЧКИ</span><span id="mode" role="status">На связи</span></figcaption>
+    </figure>
+    <section class="chat" aria-label="Чат">
+      <div class="bar"><span class="meta">CODEX · GPT</span><button id="reset" type="button">Новый чат</button></div>
+      <div id="history" role="log" aria-label="Переписка"><p class="empty">Напиши что-нибудь. Например: «Я сегодня весь день туплю над одной задачей».</p></div>
+      <form>
+        <textarea id="message" aria-label="Твоё сообщение" placeholder="Напиши сообщение…" rows="2" maxlength="1200" required></textarea>
+        <button type="submit">Отправить</button>
+      </form>
+      <p id="error" role="alert" hidden></p>
+    </section>
+  </div>
+  <details id="memory" hidden>
+    <summary>Что робот запомнил</summary>
+    <label><input id="learn" type="checkbox"> Запоминать мои предпочтения автоматически</label>
+    <p>Codex отдельно разбирает подходящие реплики. В общем профиле остаются короткие цитаты о стиле общения, интересах и целях, а не аудио или весь разговор.</p>
+    <p id="memory-status" role="status"></p>
+    <ul id="memory-list"></ul>
+  </details>
+</main>
+<script>
+  const eyes = document.querySelector('#eyes');
+  const mode = document.querySelector('#mode');
+  const history = document.querySelector('#history');
+  const error = document.querySelector('#error');
+  const field = document.querySelector('#message');
+  const form = document.querySelector('form');
+  const send = form.querySelector('button');
+  const reset = document.querySelector('#reset');
+  const empty = history.firstElementChild.cloneNode(true);
+  let resetNext = true, busy = false, pose = 'idle';
+  const labels = {idle:'На связи', think:'Думает…', offline:'Нет ответа'};
+
+  function show(next) {
+    pose = next;
+    mode.textContent = labels[next];
+    eyes.contentDocument?.querySelector(`[data-state="${next}"]`)?.click();
+  }
+  eyes.addEventListener('load', () => show(pose));
+
+  function add(role, text) {
+    history.querySelector('.empty')?.remove();
+    const bubble = document.createElement('p');
+    const label = document.createElement('span');
+    label.className = 'who';
+    label.textContent = role === 'user' ? 'Ты' : 'Василий';
+    bubble.append(label, text);
+    history.append(bubble);
+    history.scrollTop = history.scrollHeight;
+    return bubble;
+  }
+
+  reset.onclick = () => {
+    resetNext = true;
+    history.replaceChildren(empty.cloneNode(true));
+    field.value = '';
+    error.hidden = true;
+    show('idle');
+    field.focus();
+  };
+  field.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const text = field.value.trim();
+    if (busy || !text) return;
+    busy = send.disabled = reset.disabled = true;
+    error.hidden = true;
+    error.textContent = '';
+    field.value = '';
+    const bubble = add('user', text);
+    let reply;
+    show('think');
+    try {
+      const response = await fetch('/api/chat', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text, reset:resetNext})
+      });
+      if (!response.ok || !response.body) {
+        throw new Error(response.status === 429 ? 'Предыдущий запрос ещё выполняется.' : 'Не удалось отправить сообщение.');
+      }
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = '', done = false;
+      try {
+        while (!done) {
+          const chunk = await reader.read();
+          if (chunk.done) throw new Error('Ответ оборвался.');
+          buffer += chunk.value;
+          let newline;
+          while ((newline = buffer.indexOf('\n')) !== -1) {
+            const event = JSON.parse(buffer.slice(0, newline));
+            buffer = buffer.slice(newline + 1);
+            if (event.type === 'delta') {
+              if (!reply) reply = add('assistant', '');
+              reply.append(event.text);
+              history.scrollTop = history.scrollHeight;
+            } else if (event.type === 'error') {
+              throw new Error(event.text);
+            } else if (event.type === 'done') {
+              done = true;
+              break;
+            }
+          }
+        }
+      } finally {
+        await reader.cancel();
+      }
+      resetNext = false;
+      show('idle');
+    } catch (failure) {
+      bubble.remove();
+      reply?.remove();
+      if (!history.children.length) history.append(empty.cloneNode(true));
+      if (!field.value) field.value = text;
+      error.textContent = failure instanceof TypeError ? 'Не удалось связаться с локальным сервисом.' : failure.message;
+      error.hidden = false;
+      show('offline');
+    } finally {
+      busy = send.disabled = reset.disabled = false;
+      field.focus();
+    }
+  };
+  field.addEventListener('input', () => { error.hidden = true; error.textContent = ''; });
+
+  const memory = document.querySelector('#memory');
+  const learn = document.querySelector('#learn');
+  const list = document.querySelector('#memory-list');
+  const note = document.querySelector('#memory-status');
+  const categories = {address:'Обращение', tone:'Тон', brevity:'Длина ответа', humor:'Шутки', support:'Поддержка', hobby:'Увлечение', goal:'Цель', learning:'Как объяснять', dislike:'Чего избегать', event:'Событие', story:'Разговор', plan:'План', asked:'Уже спросил'};
+  let editing = false;
+  async function loadMemory(update) {
+    if (editing) return;
+    editing = learn.disabled = true;
+    try {
+      const response = await fetch('/api/memory', update ? {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(update)
+      } : {});
+      if (response.status === 404) return;
+      if (!response.ok) throw new Error('Memory request failed');
+      const profile = await response.json();
+      memory.hidden = false;
+      learn.checked = profile.enabled;
+      const rows = Object.entries(profile.rules || {}).map(([key, text]) => {
+        const row = document.createElement('li');
+        const [group, topic] = key.split(':');
+        row.textContent = `${categories[group] || group}${topic ? ' · '+topic : ''}: ${text} `;
+        for (const [label, action] of [['Исправить', () => prompt('Какое правило сохранить?', text)], ['Удалить', () => '']]) {
+          const button = document.createElement('button');
+          button.type = 'button'; button.textContent = label;
+          button.onclick = () => {
+            if (editing) return;
+            const value = action();
+            if (value !== null) loadMemory({key,value});
+          };
+          row.append(button);
+        }
+        return row;
+      });
+      list.replaceChildren(...rows);
+      note.textContent = rows.length ? '' : 'Пока нет сохранённых предпочтений.';
+    } catch {
+      if (update?.key === 'enabled') learn.checked = !update.enabled;
+      note.textContent = 'Не удалось прочитать или изменить память.';
+    } finally { editing = learn.disabled = false; }
+  }
+  learn.onchange = () => loadMemory({key:'enabled', enabled:learn.checked});
+  memory.ontoggle = () => { if (memory.open) loadMemory(); };
+  setInterval(() => { if (memory.open) loadMemory(); }, 5000);
+  loadMemory();
+</script>

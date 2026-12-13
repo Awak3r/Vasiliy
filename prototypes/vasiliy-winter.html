@@ -1,0 +1,74 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Василий · Новый год</title><style>
+*{box-sizing:border-box}body{margin:0;background:#101c20;color:#fff6de;font:15px 'Segoe UI',sans-serif;color-scheme:dark}main{width:min(100% - 32px,520px);margin:clamp(16px,5vh,52px) auto}header,section,footer,nav{display:flex;align-items:center;justify-content:space-between;gap:9px}h1{font:italic 34px Georgia;margin:0 0 14px}small{color:#accac8;letter-spacing:1px;font:13px Consolas,monospace}button,select{font:inherit;cursor:pointer;min-height:44px;color:inherit;background:#1e3136;border:1px solid #355055;border-radius:11px;padding:7px 12px}button:hover,select:hover{border-color:#ffc990}button[aria-pressed=true]{background:#ffe3ae;color:#281d13;border-color:#ffe3ae}canvas{display:block;width:100%;background:black;border-radius:22px;box-shadow:0 0 0 1px #40565a,0 12px 32px #0004;cursor:pointer}nav{margin:20px 0 12px}nav button{flex:1;padding:6px}select{flex:1;min-width:0}footer{margin-top:15px;flex-wrap:wrap;color:#b4cecb;font-size:14px}label{display:flex;align-items:center;gap:5px;min-height:34px;cursor:pointer}input{accent-color:#ffd69c;width:16px;height:16px}#pause{background:none;border:0;color:#ffdda3;padding:0 5px}#gift{color:#ffdfad}button:focus-visible,canvas:focus-visible{outline:2px solid #ffca86;outline-offset:3px}@media(max-width:380px){body{font-size:13px}h1{font-size:26px}nav,section{gap:5px}button{padding:6px}footer{font-size:12px}}
+</style><main><header><h1>Вася, с Новым годом!</h1><small>320 × 240</small></header>
+<canvas id="face" width="320" height="240" tabindex="0" role="button" aria-label="Подмигнуть"></canvas>
+<nav><button aria-pressed="true">Колпак</button><button aria-pressed="false">Гирлянда</button><button aria-pressed="false">Снегопад</button></nav>
+<section><select id="mood" aria-label="Эмоция"></select><button id="gift">Открыть подарок</button></section>
+<footer><label><input type="checkbox" id="snow" checked>Снег</label><label><input type="checkbox" id="lights">Огоньки</label><button id="pause">Пауза</button></footer></main><script>
+const faces={
+neutral:['Спокойствие','Я здесь, слушаю.',0,0,1,1,0,0,0,0,0],
+happy:['Радость','Красавчик! Я знал, что ты сможешь.',0,-4,.56,.56,1,0,0,0,0],
+surprised:['Удивление','Да ладно! С первой попытки?',0,-5,1.27,1.27,0,0,0,0,0],
+thinking:['Раздумье','Так, дай секунду…',10,-2,.54,1.05,0,-5,0,0,0],
+sleepy:['Сонливость','Спокойной ночи. До завтра.',0,11,.34,.29,0,0,0,0,0],
+sad:['Грусть','Жаль. Ты ведь так готовился.',0,13,.62,.62,-.38,0,-.28,.22,0],
+angry:['Злость','Эй, так нечестно!',0,-1,.87,.87,0,0,.18,.94,0],
+skeptical:['Скепсис','И кот сам нажал «Удалить»?',-11,3,.31,.91,0,-10,.09,.32,0],
+proud:['Гордость','А ведь сам разобрался. Горжусь тобой.',0,-10,.65,.65,.48,0,-.06,.05,0],
+wink:['Подмигивание','Ладно, это останется между нами.',5,0,.94,.13,.12,3,0,0,0],
+worried:['Тревога','Ты-то сам в порядке?',0,-3,1.02,1.02,0,0,-.18,-.61,0],
+embarrassed:['Смущение','Ой. Это я перепутал.',-19,15,.46,.52,-.28,5,0,0,0],
+excited:['Восторг','Ура! Давай ещё раз!',0,-8,.93,.93,.85,0,0,0,6],
+serious:['Серьёзность','Погоди. Давай сначала всё проверим.',0,0,.73,.73,0,0,0,.51,0],
+curious:['Любопытство','И что было дальше?',13,-9,1.21,.83,0,11,0,0,0],
+confused:['Недоумение','Стой, а как это получилось?',-6,8,.74,.42,-.21,-16,-.12,.12,0],
+laughing:['Смех','Всё, не могу. Ну ты выдал!',0,2,.43,.43,1,0,0,0,5],
+relaxed:['Покой','Хорошо сидим.',0,6,.39,.39,-.77,0,0,0,0]};
+const pose=k=>faces[k].slice(2),$=id=>document.getElementById(id), canvas=$('face'),ctx=canvas.getContext('2d'),sin=Math.sin,cos=Math.cos;
+function draw(canvas,p,open=1,x=0,y=0,mini=false){
+ const c=canvas.getContext('2d');
+ 
+ c.fillStyle='#68c3ff';
+ for(let i=0;i<2;i++){
+ const h=Math.min(57.5,Math.max(2,41*p[2+i]*open)),r=Math.min(29,h),arc=p[4],cx=110+i*100+p[0]+x,cy=114+p[1]+i*p[5]+y;
+ c.beginPath();
+ for(const side of [-1,1])for(let j=0;j<=100;j++){
+ const u=side*(1-j/50),v=u*(i?-1:1),corner=Math.max(0,32.5*Math.abs(u)-32.5+r),edge=h-r+Math.sqrt(Math.max(0,r*r-corner*corner));
+ const mid=cy+h*(arc*(1.47*u*u-.92)+p[6]*v),span=edge*(1-.53*Math.abs(arc));
+ const lid=cy+h*(-.88+Math.abs(p[7])*.96+p[7]*v*.77);
+ const top=p[7]?Math.max(mid-span,Math.min(mid+span,lid)):mid-span;
+ c.lineTo(cx+32.5*u,side<0?top:mid+span);
+ }c.closePath();c.fill();
+ }}
+let theme=0,t=0,key='neutral',p=pose(key),paused=matchMedia('(prefers-reduced-motion:reduce)').matches,burst=-20,blink=-3,party=-30;
+function shape(path,color){ctx.fillStyle=color;ctx.fill(new Path2D(path))}
+function dot(x,y,r,color){ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill()}
+function star(x,y,r,color){ctx.save();ctx.translate(x,y);ctx.scale(r,r);shape('M0 -1 Q.1 -.12 .82 0 Q.1 .12 0 1 Q-.1 .12 -.82 0 Q-.1 -.12 0 -1',color);ctx.restore()}
+function hat(x,y){ctx.save();ctx.translate(x,y);ctx.rotate(-.21+.025*sin(2*t));
+shape('M-45 -10 Q-62 -39 -76 -26 Q-73 -52 -44 -55 Q5 -63 39 -10 Z','#ff4048');
+shape('M-74 -29 Q-55 -45 -36 -39 L-41 -16 L-49 -14 Q-57 -38 -74 -29','#9a1932');
+shape('M-39 -40 Q-23 -28 -3 -31 Q-20 -25 -39 -27Z','#db2338');
+shape('M-36 -50 Q-6 -54 19 -28 Q-5 -47 -36 -50','#ff8b77');
+shape('M-49 -15 Q-11 -24 38 -15 Q49 -13 46 -2 Q46 6 36 5 Q0 0 -45 5 Q-56 7 -56 -5 Q-56 -13 -49 -15','#c6e1f0');
+shape('M-49 -16 Q-6 -25 38 -16 Q48 -14 45 -6 Q45 1 35 0 Q-9 -5 -46 1 Q-56 2 -55 -7 Q-55 -15 -49 -16','#fff8e9');
+star(2,-34,7,'#fff0cd');dot(-9,-40,1.4,'#fff0cd');dot(12,-29,1.4,'#fff0cd');
+const b=-26+3*sin(3*t);dot(-74,b,13,'#c6dfed');dot(-75,b-2,12,'#fff9ec');dot(-83,b-7,5,'#fff9ec');dot(-65,b-4,5,'#fff9ec');ctx.restore()}
+const colors=['#ff5462','#ffcf67','#59e7c4','#88baff'];
+function garland(){ctx.strokeStyle='#31595b';ctx.lineWidth=2;ctx.beginPath();for(let x=0;x<=320;x++)ctx.lineTo(x,4+20*Math.abs(sin(x*Math.PI/160)));ctx.stroke();for(let i=0;i<12;i++){
+let x=13+i*26.7,y=4+20*Math.abs(sin(x*Math.PI/160)),col=colors[i%4];ctx.save();ctx.translate(x,y);ctx.rotate(.3*sin(i*5+t));ctx.fillStyle='#517572';ctx.fillRect(-2,0,4,5);ctx.globalAlpha=.75+.25*sin(2*t+i*1.6);ctx.shadowColor=col;ctx.shadowBlur=7;dot(0,8,4,col);ctx.shadowBlur=0;dot(-1,7,1,'#fff9dd');ctx.restore()}}
+function winter(){ctx.fillStyle='#000';ctx.fillRect(0,0,320,240);
+if($('snow').checked){for(let i=0;i<54;i++){const y=(i*79.37+t*(7+i%7*2.6))%260-10,x=(i*123.4+11*sin(i+t*.8)+320)%320;
+ctx.globalAlpha=(.28+i%5*.13)*(x>52&&x<270&&y>48&&y<192?.32:1);if(i%9===0)star(x,y,4,'#d5eeff');else dot(x,y,.65+i%3*.45,'#d5eeff')}
+ctx.globalAlpha=1;shape('M0 214 Q42 210 92 228 T232 226 Q293 207 320 212 V240 H0Z','#204566');shape('M0 220 Q38 213 103 232 Q145 244 235 227 Q290 216 320 220 V240 H0Z','#80c7f3');shape('M0 219 Q44 216 90 233 Q124 242 195 236 Q290 219 320 227 V240 H0Z','#effaff')}
+if($('lights').checked)garland()}
+function frame(){winter();let u=t-party;if(u>=0){let k=u<1.1?'curious':u<1.85?'surprised':u<3.4?'excited':u<4.4?'wink':'happy';if(k!==key){key=k;$('mood').value=k;if(k==='surprised')burst=t}if(u>5.5){party=-30;key='neutral';$('mood').value=key}}
+let q=pose(t-blink<.62?'wink':key);p=p.map((v,i)=>paused?q[i]:v+.16*(q[i]-v));let x=key==='neutral'?8*sin(t*.91)*sin(t*1.5):0,y=(theme===0?19:8)+2*sin(t*1.75)+p[8]*sin(t*11),open=1;
+if(t%4.7>4.53)open-=.93*sin((t%4.7-4.53)*Math.PI/.17);
+draw(canvas,p,open,x,y);if(theme===0)hat(110+x+p[0]*.48,Math.max(68,114+y+p[1]-41*p[2]-5-Math.max(0,p[4])*9));
+const b=t-burst;if(b>=0&&b<2.3)for(let i=0;i<44;i++){let s=i%2?1:-1;ctx.globalAlpha=Math.min(1,2.3-b);star(160+s*(107+b*(i%9*12-44)),206-b*(190+i%11*14)+135*b*b,3+i%5,colors[i%4])}ctx.globalAlpha=1}
+for(let k in faces)$('mood').add(new Option(faces[k][0],k));
+const tabs=[...document.querySelectorAll('nav button')];tabs.forEach((b,i)=>b.onclick=()=>{theme=i;tabs.forEach((v,j)=>v.setAttribute('aria-pressed',i===j));$('lights').checked=i===1;$('snow').checked=true;frame()});
+$('mood').onchange=e=>{key=e.target.value;party=-30;blink=-3;frame()};function pause(v){paused=v;$('pause').textContent=v?'Продолжить':'Пауза'}pause(paused);
+$('pause').onclick=()=>pause(!paused);$('gift').onclick=()=>{pause(false);party=t;blink=-3;key='neutral'};canvas.onclick=()=>{pause(false);blink=t};canvas.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();canvas.click()}};
+$('lights').onchange=$('snow').onchange=frame;frame();setInterval(()=>{if(!paused){t+=.025;frame()}},25);
+</script></html>

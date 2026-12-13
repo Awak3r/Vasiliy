@@ -50,6 +50,8 @@ lv_obj_t* Decoration(lv_obj_t* parent, const lv_image_dsc_t& image) {
     return object;
 }
 constexpr uint32_t kBlue = 0x68c3ff;
+// Default to the classic face without winter decorations or the eye offset.
+constexpr bool kWinterSkinEnabled = false;
 // Rendering plus SPI transfers share time with audio. Panel scan timing is independent.
 constexpr uint32_t kFramePeriodMs = 16;
 bool Visible(DeviceState state) {
@@ -90,23 +92,25 @@ void RobotFaceDisplay::SetupUI() {
                              LV_COLOR_FORMAT_RGB565);
         lv_obj_remove_flag(eye, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
     }
-    static const auto drift = kDrift.Image();
-    static const auto cap = kCap.Image();
-    static const auto pom = kPom.Image();
-    snowbank_ = Decoration(face_, drift);
-    lv_obj_set_pos(snowbank_, 0, 208);
-    for (int i = 0; i < winter::kFlakes; ++i) {
-        auto* flake = flakes_[i] = lv_obj_create(face_);
-        lv_obj_remove_style_all(flake);
-        lv_obj_remove_flag(flake, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-        const int size = i % 5 == 0 ? 3 : 1 + i % 2;
-        lv_obj_set_size(flake, size, size);
-        lv_obj_set_style_bg_color(flake, lv_color_hex(i % 3 ? 0x82aaba : 0xeafaff), 0);
-        lv_obj_set_style_bg_opa(flake, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(flake, LV_RADIUS_CIRCLE, 0);
+    if constexpr (kWinterSkinEnabled) {
+        static const auto drift = kDrift.Image();
+        static const auto cap = kCap.Image();
+        static const auto pom = kPom.Image();
+        snowbank_ = Decoration(face_, drift);
+        lv_obj_set_pos(snowbank_, 0, 208);
+        for (int i = 0; i < winter::kFlakes; ++i) {
+            auto* flake = flakes_[i] = lv_obj_create(face_);
+            lv_obj_remove_style_all(flake);
+            lv_obj_remove_flag(flake, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
+            const int size = i % 5 == 0 ? 3 : 1 + i % 2;
+            lv_obj_set_size(flake, size, size);
+            lv_obj_set_style_bg_color(flake, lv_color_hex(i % 3 ? 0x82aaba : 0xeafaff), 0);
+            lv_obj_set_style_bg_opa(flake, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(flake, LV_RADIUS_CIRCLE, 0);
+        }
+        cap_ = Decoration(face_, cap);
+        pom_ = Decoration(face_, pom);
     }
-    cap_ = Decoration(face_, cap);
-    pom_ = Decoration(face_, pom);
     label_ = lv_label_create(face_);
     lv_obj_set_width(label_, width() - 24);
     lv_obj_set_style_text_align(label_, LV_TEXT_ALIGN_CENTER, 0);
@@ -219,12 +223,14 @@ void RobotFaceDisplay::Render() {
     Hidden(face_, !visible);
     if (!visible) return;
     Hidden(label_, !service && state_ != kDeviceStateConnecting && state_ != kDeviceStateUpgrading);
-    const bool plain = service || state_ == kDeviceStateStarting ||
-                       state_ == kDeviceStateConnecting || state_ == kDeviceStateUpgrading;
-    Hidden(cap_, plain);
-    Hidden(pom_, plain);
-    Hidden(snowbank_, plain);
-    for (auto* flake : flakes_) Hidden(flake, plain);
+    if constexpr (kWinterSkinEnabled) {
+        const bool plain = service || state_ == kDeviceStateStarting ||
+                           state_ == kDeviceStateConnecting || state_ == kDeviceStateUpgrading;
+        Hidden(cap_, plain);
+        Hidden(pom_, plain);
+        Hidden(snowbank_, plain);
+        for (auto* flake : flakes_) Hidden(flake, plain);
+    }
     if (state_ == kDeviceStateUpgrading) {
         Hidden(bar_, rebooting_ || progress_ < 0);
         if (rebooting_ && !displayed_reboot_) {
@@ -299,7 +305,7 @@ void RobotFaceDisplay::DrawEyes(uint32_t age, bool boot, bool connecting) {
         const auto start = phase < 4060 ? 3890 : (phase < 7880 ? 7710 : 7980);
         open *= 1 - .92f * std::sin(pi * (phase - start) / 170);
     }
-    if (!connecting && !boot) {
+    if (kWinterSkinEnabled && !connecting && !boot) {
         const auto frame = now / 80;
         if (winter_frame_ != frame) {
             winter_frame_ = frame;

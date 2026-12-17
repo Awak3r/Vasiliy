@@ -32,19 +32,19 @@ func worker(ctx context.Context, route string, data []byte, limit int64) ([]byte
 	return b, nil
 }
 
-func speechFrame(pcm []int16, reset bool) (bool, error) {
+func speechFrame(pcm []int16, reset bool) (active, valid bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	data, err := binary.Append(nil, binary.LittleEndian, pcm)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	route := "vad"
 	if reset {
 		route = "start"
 	}
 	out, err := worker(ctx, route, data, 1)
-	return string(out) == "1", err
+	return string(out) == "1", err == nil && (string(out) == "0" || string(out) == "1"), err
 }
 
 func vadFallback() { log.Print("Silero unavailable; energy fallback for this turn") }

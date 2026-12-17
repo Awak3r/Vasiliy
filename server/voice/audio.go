@@ -75,6 +75,7 @@ type decoder struct {
 	parts     []string
 	samples   []int16
 	silero    bool
+	short     shortEndpointState
 	capture
 }
 
@@ -92,6 +93,7 @@ func newDecoder(model unsafe.Pointer) (*decoder, error) {
 }
 
 func (d *decoder) close() {
+	d.short.retire()
 	if d.opus != nil {
 		C.opus_decoder_destroy(d.opus)
 	}
@@ -111,11 +113,17 @@ func (d *decoder) feed(packet []byte, auto bool) (bool, error) {
 	if d.rec == nil {
 		d.samples = append(d.samples, d.pcm[:n]...)
 		if d.silero {
-			active, err := speechFrame(d.pcm[:n], d.frames == 0)
+			active, valid, err := speechFrame(d.pcm[:n], d.frames == 0)
 			if err == nil {
+				if valid {
+					d.short.sileroFrame(int(n), active, d.quiet != 0)
+				} else {
+					d.short.retire()
+				}
 				return d.detect(int(n), auto, active), nil
 			}
 			d.silero = false
+			d.short.retire()
 			vadFallback()
 		}
 		return d.add(d.pcm[:n], auto), nil

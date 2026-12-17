@@ -40,6 +40,7 @@ type bridge struct {
 	active                                      chan struct{}
 	asr                                         string
 	direct                                      bool
+	shortEndpoint                               bool
 	ota                                         *otaRelease
 }
 
@@ -134,13 +135,21 @@ func (s *session) run(ctx context.Context) error {
 			return err
 		}
 		finish := false
+		var shortText string
 		if kind == websocket.BinaryMessage && d != nil {
 			finish, err = d.feed(data, auto)
 			if err != nil {
 				return err
 			}
 			draft.observe(ctx, s.bridge.asr, d, auto)
+			if !finish {
+				shortText = d.short.observe(ctx, d)
+				finish = shortText != ""
+			}
 		} else if kind == websocket.TextMessage {
+			if d != nil {
+				d.short.retire()
+			}
 			var m message
 			if json.Unmarshal(data, &m) != nil {
 				return errors.New("invalid control")
@@ -157,6 +166,7 @@ func (s *session) run(ctx context.Context) error {
 				}
 				auto = m.Mode != "manual"
 				d.silero = os.Getenv("VOICE_WORKER") == "1" && d.rec == nil
+				d.short.enabled = s.bridge.shortEndpoint && auto && !s.bridge.direct && d.silero && s.bridge.asr == gigaAMEndpoint
 			case m.Type == "listen" && m.State == "stop":
 				finish = d != nil
 			case m.Type == "abort":
@@ -168,11 +178,14 @@ func (s *session) run(ctx context.Context) error {
 			}
 		}
 		if finish {
+			d.short.retire()
 			diagnosticSample(d.samples)
 			log.Printf("capture ms=%d voiced_ms=%d quiet_ms=%d silero=%t", d.frames/16, d.voiced/16, d.quiet/16, d.silero)
 			var text string
 			var audio []int16
-			if s.bridge.direct {
+			if shortText != "" {
+				text = shortText
+			} else if s.bridge.direct {
 				if d.voiced > 0 {
 					audio = d.samples
 				}
@@ -222,14 +235,17 @@ func (a *earlyASR) observe(ctx context.Context, endpoint string, d *decoder, aut
 	if a.done != nil || d.voiced < 2880 || d.quiet < 5760 || d.quiet >= 11000 {
 		return
 	}
-	job, cancel := context.WithTimeout(ctx, 2*time.Second)
+	a.start(ctx, endpoint, d.samples, 2*time.Second, false)
+}
+
+func (a *earlyASR) start(ctx context.Context, endpoint string, pcm []int16, budget time.Duration, strictShort bool) {
+	job, cancel := context.WithTimeout(ctx, budget)
 	out := make(chan string, 1)
 	a.cancel, a.done = cancel, out
-	pcm := d.samples
 	go func() {
 		defer cancel()
-		text, err := transcribeGigaAM(job, endpoint, pcm)
-		if err != nil {
+		text, err := transcribeGigaAMMode(job, endpoint, pcm, strictShort)
+		if err != nil || strictShort && job.Err() != nil {
 			text = ""
 		}
 		out <- text
@@ -251,6 +267,10 @@ func (a *earlyASR) finish(ctx context.Context, endpoint string, d *decoder) (str
 }
 
 func transcribeGigaAM(ctx context.Context, endpoint string, pcm []int16) (string, error) {
+	return transcribeGigaAMMode(ctx, endpoint, pcm, false)
+}
+
+func transcribeGigaAMMode(ctx context.Context, endpoint string, pcm []int16, strictShort bool) (string, error) {
 	if len(pcm) == 0 {
 		return "", nil
 	}
@@ -271,6 +291,16 @@ func transcribeGigaAM(ctx context.Context, endpoint string, pcm []int16) (string
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		return "", errors.New("GigaAM rejected audio")
+	}
+	if strictShort {
+		// Require one unambiguous allowlisted response from the local worker.
+		// Reject extra JSON documents, duplicate fields and other text.
+		b, err := io.ReadAll(io.LimitReader(res.Body, 257))
+		var compact bytes.Buffer
+		if err != nil || len(b) > 256 || json.Compact(&compact, b) != nil || compact.String() != `{"text":"стоп"}` {
+			return "", errors.New("invalid short preview")
+		}
+		return "стоп", nil
 	}
 	var result struct{ Text string }
 	if err := json.NewDecoder(io.LimitReader(res.Body, 16<<10)).Decode(&result); err != nil {
@@ -548,7 +578,8 @@ func main() {
 		b.direct = true
 		log.Print("voice: direct Astra audio")
 	} else if os.Getenv("VOICE_ASR") == "gigaam" {
-		b.asr = "http://127.0.0.1:8793/transcribe"
+		b.asr = gigaAMEndpoint
+		b.shortEndpoint = os.Getenv("VOICE_SHORT_ENDPOINT") == "1"
 	} else {
 		var err error
 		b.model, err = loadVosk(*library, *model)

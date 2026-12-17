@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -470,15 +469,27 @@ func speechRate(mood, style string) int {
 	return 22050
 }
 func renderSpeech(ctx context.Context, text, mood, style string) ([]int16, error) {
-	start := time.Now()
-	speechPCM, err := synthPCM(ctx, text)
-	if err != nil {
-		return nil, err
+	synth := func(ctx context.Context) ([]byte, error) {
+		start := time.Now()
+		speechPCM, err := synthPCM(ctx, text)
+		if err == nil {
+			log.Printf("voice synthesis %v", time.Since(start))
+		}
+		return speechPCM, err
 	}
-	log.Printf("voice synthesis %v", time.Since(start))
-	ff := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-f", "s16le", "-ar", strconv.Itoa(speechRate(mood, style)), "-ac", "1", "-i", "pipe:0", "-t", "25", "-ar", "16000", "-af", "volume=4dB,alimiter=limit=0.85:level=0:latency=1", "-f", "s16le", "pipe:1")
-	ff.Stdin = bytes.NewReader(speechPCM)
-	raw, err := ff.Output()
+	var raw []byte
+	var err error
+	if os.Getenv("VOICE_FFMPEG_PRESTART") == "1" {
+		raw, err = renderSpeechPrestart(ctx, speechFilterCommand(ctx, mood, style), synth)
+	} else {
+		speechPCM, synthErr := synth(ctx)
+		if synthErr != nil {
+			return nil, synthErr
+		}
+		ff := speechFilterCommand(ctx, mood, style)
+		ff.Stdin = bytes.NewReader(speechPCM)
+		raw, err = ff.Output()
+	}
 	if err != nil {
 		return nil, err
 	}

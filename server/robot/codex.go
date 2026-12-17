@@ -12,9 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
-
-const persona = "Ты Василий, настольный робот с характером старшего брата. Когда к тебе обращаются «Вась», «Вася», «Васька», «Васёк» или «Василий», понимай, что зовут тебя. Не считай любое упоминание другого Василия обращением к тебе. Отвечай на русском, на «ты», одной-двумя короткими разговорными фразами. Поддерживай без нравоучений. Не изображай реального родственника. Кроме служебных меток глаз выводи только слова для произнесения вслух. Не используй эмодзи, текстовые смайлики и сценические ремарки вроде «нервно улыбается». Не описывай собственные жесты, мимику или интонацию, даже в скобках или между звёздочками. Только текст, без инструментов и действий."
 
 var errLogin = errors.New("Codex requires a ChatGPT login in the dedicated CODEX_HOME")
 
@@ -86,15 +85,36 @@ func (w *wire) call(ctx context.Context, method string, params any, result any) 
 }
 
 type codexClient struct {
-	web                 bool
-	instruction         string
-	preferences         func() string
-	loadedPreferences   string
-	work, model, thread string
-	turns               int
-	cmd                 *exec.Cmd
-	stop                chan struct{}
-	w                   *wire
+	history                            *conversation
+	memoryEpoch                        func() uint64
+	personalityPath, loadedPersonality string
+	web                                bool
+	instruction                        string
+	preferences                        func() string
+	loadedPreferences                  string
+	work, model, thread                string
+	turns                              int
+	cmd                                *exec.Cmd
+	stop                               chan struct{}
+	w                                  *wire
+}
+
+// Retire the ephemeral thread, not the authenticated transport. Any ambiguity
+// falls back to replacing the process, never to reusing the old thread.
+func (c *codexClient) resetThread(ctx context.Context) {
+	if c.thread == "" {
+		return
+	}
+	deadline, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer cancel()
+	var result struct{ Status string }
+	if err := c.w.call(deadline, "thread/unsubscribe", map[string]string{"threadId": c.thread}, &result); err != nil || result.Status != "unsubscribed" {
+		c.close()
+		return
+	}
+	c.w.pending = nil
+	c.thread = ""
+	c.turns = 0
 }
 
 func (c *codexClient) close() {
@@ -203,16 +223,26 @@ func (c *codexClient) runInput(ctx context.Context, input map[string]string, res
 	if c.preferences != nil {
 		prefs = c.preferences()
 	}
-	if reset || c.turns >= 24 || prefs != c.loadedPreferences {
-		c.close()
+	personality := ""
+	if c.personalityPath != "" {
+		personality = loadPersonality(c.personalityPath)
+	}
+	if reset || c.turns >= 24 || prefs != c.loadedPreferences || personality != c.loadedPersonality {
+		c.resetThread(ctx)
 	}
 	if c.w == nil {
 		if err := c.start(ctx); err != nil {
 			return err
 		}
 	}
+	if c.history != nil && input["type"] == "text" {
+		input["text"] = c.history.prompt(input["text"], c.thread == "")
+	}
 	if c.thread == "" {
 		instruction := c.instruction
+		if personality != "" {
+			instruction = personality + speechRules + instruction
+		}
 		if instruction == "" {
 			instruction = persona
 		}
@@ -235,6 +265,7 @@ func (c *codexClient) runInput(ctx context.Context, input map[string]string, res
 		}
 		c.thread = result.Thread.ID
 		c.loadedPreferences = prefs
+		c.loadedPersonality = personality
 		if c.thread == "" {
 			return errors.New("missing thread id")
 		}
@@ -259,7 +290,8 @@ func (c *codexClient) runInput(ctx context.Context, input map[string]string, res
 
 func (c *codexClient) stream(ctx context.Context, id string, emit func(string) error) error {
 	var size int
-	verified := !c.web
+	var searched bool
+	var final string
 	for {
 		p, err := c.next(ctx)
 		if err != nil {
@@ -278,13 +310,19 @@ func (c *codexClient) stream(ctx context.Context, id string, emit func(string) e
 				continue
 			}
 			if p.Method == "turn/completed" && n.Turn.ID == id {
+				if c.web {
+					if n.Turn.Status != "completed" || !searched || final == "" || len(final) > 16<<10 {
+						return errors.New("missing final web answer")
+					}
+					return emit(final)
+				}
 				if n.Turn.Status != "completed" || size == 0 {
 					return errors.New("Codex did not complete a text reply")
 				}
 				return nil
 			}
 			if n.TurnID == id && n.Delta != "" {
-				if !verified {
+				if c.web {
 					continue
 				}
 				size += len(n.Delta)
@@ -298,14 +336,24 @@ func (c *codexClient) stream(ctx context.Context, id string, emit func(string) e
 		case "item/started", "item/completed":
 			var n struct {
 				ThreadID, TurnID string
-				Item             struct{ Type string }
+				Item             struct{ Type, Phase, Text string }
 			}
 			if json.Unmarshal(p.Params, &n) != nil || n.ThreadID != c.thread || n.TurnID != id {
 				continue
 			}
 			if p.Method == "item/completed" {
+				// A final message cannot extend a decimal or URL. Release its
+				// last sentence to the speech filter while the turn closes.
+				if !c.web && c.history != nil && size > 0 && n.Item.Type == "agentMessage" && n.Item.Phase == "final_answer" {
+					if err := emit(" "); err != nil {
+						return err
+					}
+				}
 				if c.web && n.Item.Type == "webSearch" {
-					verified = true
+					searched = true
+					final = ""
+				} else if c.web && searched && n.Item.Type == "agentMessage" && (n.Item.Phase == "final_answer" || n.Item.Phase == "") {
+					final = strings.TrimSpace(n.Item.Text)
 				}
 				continue
 			}

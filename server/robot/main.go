@@ -196,6 +196,11 @@ func main() {
 	model := flag.String("model", "", "explicit Codex model, if needed")
 	ui := flag.String("ui", "", "serve the local browser prototype from this directory")
 	profilePath := flag.String("memory", "", "private profile JSON path; empty disables the memory feature")
+	exe, err := os.Executable()
+	if err != nil {
+		log.Fatal(err)
+	}
+	personality := flag.String("personality", filepath.Join(filepath.Dir(exe), "personality.md"), "optional robot personality file")
 	flag.Parse()
 	token := os.Getenv("ROBOT_TOKEN")
 	home := os.Getenv("CODEX_HOME")
@@ -206,11 +211,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	c := &codexClient{work: work, model: *model, instruction: persona + faceInstructions}
+	c := &codexClient{work: work, model: *model, personalityPath: *personality, instruction: faceInstructions}
 	defer os.RemoveAll(work)
 	defer c.close()
 	addr := "127.0.0.1:" + strconv.FormatUint(uint64(*port), 10)
-	voice := &codexClient{work: work, model: "gpt-6.3-astra", instruction: persona + " Отвечай на услышанную реплику, не пересказывай запись. Если речь неразборчива, попроси повторить." + faceInstructions}
+	voice := &codexClient{work: work, model: "gpt-6.3-astra", personalityPath: *personality, instruction: " Отвечай на услышанную реплику, не пересказывай запись. Если речь неразборчива, попроси повторить." + faceInstructions}
 	defer voice.close()
 	dialog := withSearch(c)
 	handler := routesWithAudio(token, dialog, voice.audioTurn)
@@ -220,6 +225,7 @@ func main() {
 			log.Fatalf("open memory: %v", err)
 		}
 		c.preferences = mem.preferences
+		c.memoryEpoch = func() uint64 { mem.mu.Lock(); defer mem.mu.Unlock(); return mem.epoch }
 		jobs := make(chan memoryJob, 4)
 		workerDone := make(chan struct{})
 		workerCtx, cancel := context.WithCancel(context.Background())

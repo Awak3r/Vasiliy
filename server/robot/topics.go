@@ -63,11 +63,11 @@ func (m *memory) forget(text string) string {
 	topic := strings.Join(strings.Fields(match[1]), " ")
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Invalidate the dialog even when the persistent profile is disabled.
+	m.epoch++
 	if !m.Enabled {
 		return "Долговременная память отключена."
 	}
-	// Even an in-flight extraction must not write the forgotten text later.
-	m.epoch++
 	next := cloneProfile(m.profile)
 	found := ""
 	for key, quote := range next.Rules {

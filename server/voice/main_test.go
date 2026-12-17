@@ -79,16 +79,24 @@ func TestVoiceEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer decoder.close()
-	if err = encodeAudio(pcm, func(p []byte) error {
-		time.Sleep(60 * time.Millisecond)
-		if packet == last {
-			end = time.Now()
+	// Read concurrently: otherwise the fixture's silence imposes a false
+	// latency floor even when the reply is already waiting in the socket.
+	sent := make(chan error, 1)
+	go func() {
+		err := encodeAudio(pcm, func(p []byte) error {
+			time.Sleep(60 * time.Millisecond)
+			if packet == last {
+				end = time.Now()
+			}
+			packet++
+			return c.WriteMessage(websocket.BinaryMessage, p)
+		})
+		if err != nil {
+			c.Close()
 		}
-		packet++
-		return c.WriteMessage(websocket.BinaryMessage, p)
-	}); err != nil {
-		t.Fatal(err)
-	}
+		sent <- err
+	}()
+	var firstVoice time.Time
 	frames := 0
 	var stt, reply string
 	started := false
@@ -102,14 +110,13 @@ func TestVoiceEndpoint(t *testing.T) {
 			if !started {
 				t.Fatal("binary audio before tts start")
 			}
-			if !end.IsZero() {
+			if firstVoice.IsZero() {
 				if _, err := decoder.feed(data, false); err != nil {
 					t.Fatal(err)
 				}
 				for _, v := range decoder.samples {
 					if v > 400 || v < -400 {
-						t.Logf("last_input_to_voiced_opus_ms=%d", time.Since(end).Milliseconds())
-						end = time.Time{}
+						firstVoice = time.Now()
 						break
 					}
 				}
@@ -143,6 +150,13 @@ func TestVoiceEndpoint(t *testing.T) {
 			break
 		}
 	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if end.IsZero() || !firstVoice.After(end) {
+		t.Fatal("missing or premature voice")
+	}
+	t.Logf("last_input_to_voiced_opus_ms=%d", firstVoice.Sub(end).Milliseconds())
 	wantFace := "stt,thinking,speaking,neutral"
 	validInput := strings.Contains(stt, "час")
 	if os.Getenv("VOICE_TEST_DIRECT") == "1" {

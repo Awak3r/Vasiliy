@@ -42,6 +42,10 @@ func (fn offlineTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 // Latency tests run without a VPS, tokens or models. The test transport will not
 // dial anything except its loopback fixture server, even if the code changes.
 func offlineVoiceServer(t *testing.T, direct, blockFirstASR bool) (*websocket.Conn, <-chan struct{}, <-chan struct{}) {
+	return offlineVoiceServerTracing(t, direct, blockFirstASR, false)
+}
+
+func offlineVoiceServerTracing(t *testing.T, direct, blockFirstASR, trace bool) (*websocket.Conn, <-chan struct{}, <-chan struct{}) {
 	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Fatal("offline voice loopback requires ffmpeg and libopus")
@@ -152,11 +156,16 @@ func offlineVoiceServer(t *testing.T, direct, blockFirstASR bool) (*websocket.Co
 	})}
 	t.Cleanup(func() { client = previous })
 
-	b := bridge{deviceToken: "offline-token", deviceID: "offline-device", active: make(chan struct{}, 1), direct: direct}
+	b := bridge{deviceToken: "offline-token", deviceID: "offline-device", active: make(chan struct{}, 1), direct: direct, latencyTrace: trace}
 	if !direct {
 		b.asr = fixture.URL + "/asr"
 	}
-	bridgeServer := httptest.NewServer(b.routes())
+	bridgeHandler := b.routes()
+	handlerDone := make(chan struct{})
+	bridgeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		bridgeHandler.ServeHTTP(w, r)
+	}))
 	t.Cleanup(bridgeServer.Close)
 	dialer := websocket.Dialer{HandshakeTimeout: 3 * time.Second}
 	conn, resp, err := dialer.Dial("ws"+strings.TrimPrefix(bridgeServer.URL, "http")+"/voice/ws", http.Header{
@@ -171,12 +180,11 @@ func offlineVoiceServer(t *testing.T, direct, blockFirstASR bool) (*websocket.Co
 	t.Cleanup(func() {
 		conn.Close()
 		// httptest.Close does not wait for upgraded WebSocket handlers.
-		// Until this channel is free the handler could still use client.
-		deadline := time.Now().Add(time.Second)
-		for len(b.active) != 0 && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
-		if len(b.active) != 0 {
+		// Receive a close after the handler's last read of the fake client,
+		// not just an observation of the semaphore length.
+		select {
+		case <-handlerDone:
+		case <-time.After(5 * time.Second):
 			t.Error("offline voice handler did not exit")
 		}
 	})

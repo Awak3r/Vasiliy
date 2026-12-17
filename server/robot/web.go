@@ -40,8 +40,13 @@ func withSearch(chat *codexClient) talk {
 		}
 		text = last.next(text, time.Now())
 		last = forecast{}
+		trace := latencyFrom(ctx)
 		send := func(source, reply string) error {
-			filter := replyFilter{emit: emit}
+			filter := replyFilter{emit: emit, latency: trace}
+			if trace != nil && strings.HasPrefix(reply, "[confused]") {
+				trace.fallback = true
+				filter.latency = nil
+			}
 			if err := filter.push(reply); err != nil {
 				return err
 			}
@@ -56,11 +61,24 @@ func withSearch(chat *codexClient) talk {
 			}
 			return nil
 		}
+		var factStart time.Time
+		if trace != nil {
+			factStart = time.Now()
+		}
 		if reply := direct.answer(ctx, text, time.Now()); reply != "" {
+			if trace != nil {
+				trace.path = "fast_fact"
+				trace.dispatch = factStart
+				trace.backendDone = time.Now()
+			}
 			return send("api", reply)
 		}
 		if !needsWeb(text) {
-			filter := replyFilter{emit: emit}
+			if trace != nil {
+				trace.path = "chat"
+				trace.dispatch = time.Now()
+			}
+			filter := replyFilter{emit: emit, latency: trace}
 			if err := chat.turn(ctx, text, false, filter.push); err != nil {
 				return err
 			}
@@ -75,13 +93,23 @@ func withSearch(chat *codexClient) talk {
 			return nil
 		}
 		if reply := clarification(text); reply != "" {
+			if trace != nil {
+				trace.path = "clarify"
+				trace.dispatch = time.Now()
+			}
 			last.ask(text, time.Now())
 			return emit("[curious] " + reply)
+		}
+		if trace != nil {
+			trace.path = "web"
 		}
 		if err := emit("[thinking] Сейчас посмотрю. "); err != nil {
 			return err
 		}
 		start := time.Now()
+		if trace != nil {
+			trace.dispatch = start
+		}
 		lookup := codexClient{work: chat.work, model: chat.model, web: true, instruction: webPrompt + start.In(robotZone).Format("2006-01-02")}
 		defer lookup.close()
 		job, cancel := context.WithTimeout(ctx, 24*time.Second)
@@ -94,6 +122,9 @@ func withSearch(chat *codexClient) talk {
 			return ctx.Err()
 		}
 		if err != nil || clean == "" {
+			if trace != nil {
+				trace.fallback = true
+			}
 			return emit("[confused] Не удалось проверить в интернете.")
 		}
 		return send("web", "[neutral] "+clean)

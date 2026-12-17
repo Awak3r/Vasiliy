@@ -3,6 +3,7 @@ package main
 import (
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -19,6 +20,7 @@ var (
 // Hold only the current sentence, never stream a partial URL or an orphan emotion.
 type replyFilter struct {
 	emit    func(string) error
+	latency *turnLatency
 	pending string
 	seen    map[string]bool
 	spoken  string
@@ -72,6 +74,9 @@ func (v *replyFilter) sentence(raw string) error {
 	if tag != "" {
 		tag += " "
 	}
+	if v.latency != nil && v.latency.firstValidated.IsZero() {
+		v.latency.firstValidated = time.Now()
+	}
 	if err := v.emit(tag + text + " "); err != nil {
 		return err
 	}
@@ -85,6 +90,9 @@ func (v *replyFilter) finish() error {
 		}
 	}
 	if v.spoken == "" {
+		if v.latency != nil {
+			v.latency.fallback = true
+		}
 		return v.emit("[confused] Не получилось сформулировать ответ.")
 	}
 	return nil

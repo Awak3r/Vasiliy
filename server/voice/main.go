@@ -41,6 +41,7 @@ type bridge struct {
 	asr                                         string
 	direct                                      bool
 	shortEndpoint                               bool
+	latencyTrace                                bool
 	ota                                         *otaRelease
 }
 
@@ -118,8 +119,10 @@ func (s *session) send(body map[string]any) error {
 	return s.conn.WriteJSON(body)
 }
 
-func (s *session) run(ctx context.Context) error {
+func (s *session) run(ctx context.Context) (runErr error) {
 	var d *decoder
+	var trace *voiceTurnTrace
+	defer func() { trace.emit(voiceFailure(ctx, runErr)) }()
 	var draft earlyASR
 	defer draft.clear()
 	defer func() {
@@ -132,14 +135,21 @@ func (s *session) run(ctx context.Context) error {
 		s.conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		kind, data, err := s.conn.ReadMessage()
 		if err != nil {
+			if ctx.Err() == nil {
+				trace.emit(voiceDisconnected)
+			}
 			return err
 		}
 		finish := false
 		var shortText string
 		if kind == websocket.BinaryMessage && d != nil {
+			voiced := d.voiced
 			finish, err = d.feed(data, auto)
 			if err != nil {
 				return err
+			}
+			if d.voiced > voiced {
+				trace.mark(voiceLastSpeech)
 			}
 			draft.observe(ctx, s.bridge.asr, d, auto)
 			if !finish {
@@ -156,6 +166,8 @@ func (s *session) run(ctx context.Context) error {
 			}
 			switch {
 			case m.Type == "listen" && m.State == "start":
+				trace.emit(voiceReplaced)
+				trace = newVoiceTurnTrace(s.bridge.latencyTrace)
 				draft.clear()
 				if d != nil {
 					d.close()
@@ -170,6 +182,8 @@ func (s *session) run(ctx context.Context) error {
 			case m.Type == "listen" && m.State == "stop":
 				finish = d != nil
 			case m.Type == "abort":
+				trace.emit(voiceAborted)
+				trace = nil
 				draft.clear()
 				if d != nil {
 					d.close()
@@ -178,33 +192,42 @@ func (s *session) run(ctx context.Context) error {
 			}
 		}
 		if finish {
+			trace.mark(voiceCaptureEnd)
 			d.short.retire()
 			diagnosticSample(d.samples)
 			log.Printf("capture ms=%d voiced_ms=%d quiet_ms=%d silero=%t", d.frames/16, d.voiced/16, d.quiet/16, d.silero)
 			var text string
 			var audio []int16
 			if shortText != "" {
+				trace.setASR(voiceASRShort)
 				text = shortText
 			} else if s.bridge.direct {
+				trace.setASR(voiceASRDirect)
 				if d.voiced > 0 {
 					audio = d.samples
 				}
 			} else if s.bridge.asr == "" {
+				trace.setASR(voiceASRVosk)
 				text = d.text()
 			} else {
 				started := time.Now()
 				preview := draft.done != nil
-				text, err = draft.finish(ctx, s.bridge.asr, d)
+				text, err = draft.finishTraced(ctx, s.bridge.asr, d, trace)
 				log.Printf("voice GigaAM remaining: %v preview=%t ok=%t", time.Since(started), preview, err == nil)
+			}
+			if !s.bridge.direct {
+				trace.mark(voiceASRReady)
 			}
 			d.close()
 			d = nil
 			if err != nil {
 				return err
 			}
-			if err := s.respond(ctx, text, audio); err != nil {
+			if err := s.respondTraced(ctx, text, audio, trace); err != nil {
 				return err
 			}
+			trace.emit(voiceComplete)
+			trace = nil
 			if text == "" && len(audio) == 0 {
 				return nil
 			}
@@ -252,16 +275,29 @@ func (a *earlyASR) start(ctx context.Context, endpoint string, pcm []int16, budg
 	}()
 }
 func (a *earlyASR) finish(ctx context.Context, endpoint string, d *decoder) (string, error) {
+	return a.finishTraced(ctx, endpoint, d, nil)
+}
+
+func (a *earlyASR) finishTraced(ctx context.Context, endpoint string, d *decoder, trace *voiceTurnTrace) (string, error) {
 	defer a.clear()
 	if a.done != nil {
 		select {
 		case text := <-a.done:
 			if text != "" {
+				trace.setASR(voiceASRPreview)
 				return text, nil
 			}
+			trace.setASR(voiceASRPreviewFallback)
 		case <-ctx.Done():
+			trace.setASR(voiceASRPreviewWait)
 			return "", ctx.Err()
 		}
+	} else {
+		trace.setASR(voiceASRFinal)
+	}
+	if len(d.samples) != 0 {
+		trace.mark(voiceASRRequest)
+		defer trace.mark(voiceASRResponse)
 	}
 	return transcribeGigaAM(ctx, endpoint, d.samples)
 }
@@ -310,6 +346,10 @@ func transcribeGigaAMMode(ctx context.Context, endpoint string, pcm []int16, str
 }
 
 func (b *bridge) streamInput(ctx context.Context, endpoint, text string, audio []int16, emit func(string, string) error) error {
+	return b.streamInputTraced(ctx, endpoint, text, audio, emit, nil)
+}
+
+func (b *bridge) streamInputTraced(ctx context.Context, endpoint, text string, audio []int16, emit func(string, string) error, trace *voiceTurnTrace) (streamErr error) {
 	var data []byte
 	kind := "application/json"
 	if len(audio) > 0 {
@@ -329,6 +369,15 @@ func (b *bridge) streamInput(ctx context.Context, endpoint, text string, audio [
 	req.Header.Set("Authorization", "Bearer "+b.robotToken)
 	req.Header.Set("Content-Type", kind)
 	req.Header.Set("X-Robot-Face", "1")
+	trace.setBackend(voiceBackendPending)
+	trace.mark(voiceBackendRequest)
+	defer func() {
+		if streamErr != nil {
+			trace.setBackend(voiceBackendError)
+		} else {
+			trace.setBackend(voiceBackendOK)
+		}
+	}()
 	r, err := client.Do(req)
 	if err != nil {
 		return err
@@ -444,6 +493,10 @@ func renderSpeech(ctx context.Context, text, mood, style string) ([]int16, error
 }
 
 func (s *session) respond(ctx context.Context, text string, audio []int16) error {
+	return s.respondTraced(ctx, text, audio, nil)
+}
+
+func (s *session) respondTraced(ctx context.Context, text string, audio []int16, trace *voiceTurnTrace) error {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
@@ -458,7 +511,7 @@ func (s *session) respond(ctx context.Context, text string, audio []int16) error
 		}
 	}
 	chunks := make(chan spokenChunk, 1)
-	go s.synthesize(ctx, text, audio, chunks)
+	go s.synthesize(ctx, text, audio, chunks, trace)
 	const frame = 60 * time.Millisecond
 	var next time.Time
 	var frames int
@@ -490,6 +543,7 @@ func (s *session) respond(ctx context.Context, text string, audio []int16) error
 			if err := s.conn.WriteMessage(websocket.BinaryMessage, pkt); err != nil {
 				return err
 			}
+			trace.write(chunk.useful)
 			if frames == 0 {
 				log.Printf("voice first audio sent after capture: %v", time.Since(started))
 			}
@@ -514,17 +568,24 @@ type spokenChunk struct {
 	text    string
 	mood    string
 	packets [][]byte
+	useful  bool
 }
 
-func (s *session) synthesize(ctx context.Context, text string, audio []int16, chunks chan<- spokenChunk) {
+func (s *session) synthesize(ctx context.Context, text string, audio []int16, chunks chan<- spokenChunk, trace *voiceTurnTrace) {
 	defer close(chunks)
 	produced := false
-	emit := func(reply, mood string) error {
+	emit := func(reply, mood string, useful bool) error {
+		if useful {
+			trace.mark(voiceFirstSentence)
+		}
 		pcm, err := renderSpeech(ctx, reply, mood, os.Getenv("VOICE_STYLE"))
 		if err != nil {
 			return err
 		}
-		chunk := spokenChunk{text: reply, mood: mood}
+		if useful {
+			trace.mark(voiceFirstTTSReady)
+		}
+		chunk := spokenChunk{text: reply, mood: mood, useful: useful}
 		if err := encodeAudio(pcm, func(pkt []byte) error {
 			chunk.packets = append(chunk.packets, bytes.Clone(pkt))
 			return nil
@@ -540,15 +601,18 @@ func (s *session) synthesize(ctx context.Context, text string, audio []int16, ch
 		}
 	}
 	if text == "" && len(audio) == 0 {
-		if err := emit("Не расслышал. Повтори, пожалуйста.", "confused"); err != nil {
+		if err := emit("Не расслышал. Повтори, пожалуйста.", "confused", false); err != nil {
 			log.Print("voice: could not synthesize recognition fallback")
 		}
 		return
 	}
-	if err := s.bridge.streamInput(ctx, "http://127.0.0.1:8790/v1/turn", text, audio, emit); err != nil && ctx.Err() == nil {
+	emitBackend := func(reply, mood string) error {
+		return emit(reply, mood, trace != nil && usefulBackendSpeech(reply, mood))
+	}
+	if err := s.bridge.streamInputTraced(ctx, "http://127.0.0.1:8790/v1/turn", text, audio, emitBackend, trace); err != nil && ctx.Err() == nil {
 		log.Print("voice: response stream failed")
 		if !produced {
-			if err := emit("Не удалось получить ответ. Попробуй ещё раз.", "neutral"); err != nil {
+			if err := emit("Не удалось получить ответ. Попробуй ещё раз.", "neutral", false); err != nil {
 				log.Print("voice: could not synthesize response fallback")
 			}
 		}
@@ -562,6 +626,7 @@ func main() {
 	model := flag.String("model", "/opt/vasiliy/voice/vosk-model-small-ru-0.22", "Russian Vosk model")
 	flag.Parse()
 	b := &bridge{deviceToken: os.Getenv("DEVICE_TOKEN"), robotToken: os.Getenv("ROBOT_TOKEN"), endpoint: *endpoint, deviceID: *id, active: make(chan struct{}, 1)}
+	b.latencyTrace = os.Getenv("VOICE_LATENCY_TRACE") == "1"
 	if len(b.deviceToken) < 32 || len(b.robotToken) < 32 || *id == "" || !strings.HasPrefix(*endpoint, "wss://") {
 		log.Fatal("invalid bridge settings")
 	}

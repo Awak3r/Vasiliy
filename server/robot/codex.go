@@ -230,10 +230,20 @@ func (c *codexClient) runInput(ctx context.Context, input map[string]string, res
 	if reset || c.turns >= 24 || prefs != c.loadedPreferences || personality != c.loadedPersonality {
 		c.resetThread(ctx)
 	}
+	trace := latencyFrom(ctx)
+	if trace != nil {
+		trace.transport = "warm"
+		if c.w == nil {
+			trace.transport = "cold"
+		}
+	}
 	if c.w == nil {
 		if err := c.start(ctx); err != nil {
 			return err
 		}
+	}
+	if trace != nil {
+		trace.appReady = time.Now()
 	}
 	if c.history != nil && input["type"] == "text" {
 		input["text"] = c.history.prompt(input["text"], c.thread == "")
@@ -270,6 +280,9 @@ func (c *codexClient) runInput(ctx context.Context, input map[string]string, res
 			return errors.New("missing thread id")
 		}
 	}
+	if trace != nil {
+		trace.threadReady = time.Now()
+	}
 	var result struct{ Turn struct{ ID string } }
 	params := map[string]any{"threadId": c.thread, "input": []map[string]string{input}}
 	if input["type"] == "audio" {
@@ -281,7 +294,13 @@ func (c *codexClient) runInput(ctx context.Context, input map[string]string, res
 	if result.Turn.ID == "" {
 		return errors.New("missing turn id")
 	}
+	if trace != nil {
+		trace.turnAccepted = time.Now()
+	}
 	err = c.stream(ctx, result.Turn.ID, emit)
+	if trace != nil {
+		trace.backendDone = time.Now()
+	}
 	if err == nil {
 		c.turns++
 	}

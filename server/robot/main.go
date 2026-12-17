@@ -52,7 +52,12 @@ func routesWithAudio(token string, turn talk, audio audioTalk, optional ...memor
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok\n") })
 	slot := make(chan struct{}, 1)
+	traceEnabled := os.Getenv("VOICE_LATENCY_TRACE") == "1"
 	mux.HandleFunc("POST /v1/turn", func(w http.ResponseWriter, r *http.Request) {
+		var entry time.Time
+		if traceEnabled {
+			entry = time.Now()
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		if !authorized(r, token) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -97,12 +102,23 @@ func routesWithAudio(token string, turn talk, audio audioTalk, optional ...memor
 			}
 			return rc.Flush()
 		}
+		var trace *turnLatency
+		if traceEnabled {
+			trace = &turnLatency{entry: entry, path: "text", transport: "none", outcome: "error"}
+			if pcm != nil {
+				trace.path = "pcm"
+			}
+			defer trace.finish()
+		}
 		start := time.Now()
 		if err := write(event{Type: "start"}); err != nil {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
+		if trace != nil {
+			ctx = context.WithValue(ctx, turnLatencyKey{}, trace)
+		}
 		var first time.Duration
 		var job memoryJob
 		if mem.store != nil && pcm == nil {
@@ -111,13 +127,19 @@ func routesWithAudio(token string, turn talk, audio audioTalk, optional ...memor
 				reply = mem.store.storyTurn(req.Text, time.Now())
 			}
 			if reply != "" {
+				if trace != nil {
+					trace.path = "memory"
+				}
 				if strings.HasPrefix(reply, "Привет!") && r.Header.Get("X-Robot-Face") == "1" {
 					if write(event{Type: "emotion", Emotion: "curious"}) != nil {
 						return
 					}
 				}
 				if write(event{Type: "delta", Text: reply}) == nil {
-					write(event{Type: "done"})
+					trace.output()
+					if write(event{Type: "done"}) == nil {
+						trace.success()
+					}
 				}
 				return
 			}
@@ -132,8 +154,15 @@ func routesWithAudio(token string, turn talk, audio audioTalk, optional ...memor
 			if first == 0 {
 				first = time.Since(start)
 			}
-			return write(event{Type: "delta", Text: text})
+			err := write(event{Type: "delta", Text: text})
+			if err == nil {
+				trace.output()
+			}
+			return err
 		}}
+		if trace != nil {
+			trace.dispatch = time.Now()
+		}
 		var err error
 		if pcm != nil {
 			err = audio(ctx, pcm, stream.push)
@@ -142,6 +171,14 @@ func routesWithAudio(token string, turn talk, audio audioTalk, optional ...memor
 		}
 		log.Printf("turn first_text=%v total=%v ok=%t", first, time.Since(start), err == nil)
 		if err != nil {
+			if trace != nil {
+				switch ctx.Err() {
+				case context.Canceled:
+					trace.outcome = "canceled"
+				case context.DeadlineExceeded:
+					trace.outcome = "timeout"
+				}
+			}
 			if ctx.Err() == nil {
 				log.Printf("codex: %v", err)
 			}
@@ -152,10 +189,13 @@ func routesWithAudio(token string, turn talk, audio audioTalk, optional ...memor
 			write(event{Type: "error", Text: text})
 			return
 		}
-		if write(event{Type: "done"}) == nil && job.text != "" {
-			select {
-			case mem.jobs <- job:
-			default:
+		if write(event{Type: "done"}) == nil {
+			trace.success()
+			if job.text != "" {
+				select {
+				case mem.jobs <- job:
+				default:
+				}
 			}
 		}
 	})

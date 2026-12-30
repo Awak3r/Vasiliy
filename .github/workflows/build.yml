@@ -1,7 +1,7 @@
 name: Build Boards
 
 on:
-  # Manual runs exercise the full matrix, including CI-specific options.
+  # Every run builds exactly one board: Vasiliy's ESP32-S3 (quandong).
   workflow_dispatch:
   push:
     branches:
@@ -32,37 +32,27 @@ jobs:
         run: python -m unittest discover -s scripts/tests -v
 
       - id: select
-        name: Select variants based on changes
+        name: Select the Vasiliy board variant
         shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          CHANGED_FILE="$RUNNER_TEMP/changed-files.txt"
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            git ls-files > "$CHANGED_FILE"
-          elif [[ "$EVENT_NAME" == "pull_request" ]]; then
-            # Checkout is the synthetic merge commit. Compare the PR branch
-            # from its merge base, excluding unrelated updates on main.
-            git diff --name-only --no-renames HEAD^1...HEAD^2 > "$CHANGED_FILE"
-          elif [[ "$BEFORE_SHA" =~ ^0+$ && "$GITHUB_REF" != "refs/heads/main" ]] && \
-               BASE_SHA=$(git merge-base HEAD origin/main); then
-            # First push of a ci/* branch has an all-zero before SHA.
-            git diff --name-only --no-renames "$BASE_SHA" HEAD > "$CHANGED_FILE"
-          elif [[ -n "$BEFORE_SHA" && ! "$BEFORE_SHA" =~ ^0+$ ]] && \
-               git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
-            git diff --name-only --no-renames "$BEFORE_SHA" HEAD > "$CHANGED_FILE"
-          else
-            # A missing baseline (e.g. an unavailable force-pushed commit)
-            # must not silently omit changed boards.
-            git ls-files > "$CHANGED_FILE"
-          fi
-
-          cat "$CHANGED_FILE"
-
-          # Keep the full manual matrix out of environment variables.
-          python scripts/build.py --select-changed < "$CHANGED_FILE" > "$RUNNER_TEMP/variants.json"
+          # Vasiliy fork: the robot's board (quandong/esp32-s3-spi-2.8) is
+          # the only CI build target. Upstream's changed-files selection
+          # compiles every representative board whenever common code
+          # changes; here we always emit exactly this one variant. The
+          # board path is fed to --select-changed so scripts/build.py
+          # remains the single source of truth for the variant schema.
+          printf 'main/boards/quandong/esp32-s3-spi-2.8/\n' |
+            python scripts/build.py --select-changed > "$RUNNER_TEMP/variants.json"
+          python - "$RUNNER_TEMP/variants.json" <<'PY'
+          import json, sys
+          path = sys.argv[1]
+          variants = json.load(open(path))
+          kept = [v for v in variants if v["board"] == "quandong/esp32-s3-spi-2.8"]
+          if len(kept) != 1:
+              sys.exit(f"expected exactly 1 quandong variant, got {len(kept)}")
+          json.dump(kept, open(path, "w"))
+          PY
+          cat "$RUNNER_TEMP/variants.json"
           {
             printf 'variants='
             cat "$RUNNER_TEMP/variants.json"

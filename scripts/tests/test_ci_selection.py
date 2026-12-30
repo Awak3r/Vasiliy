@@ -140,101 +140,58 @@ class CiSelectionTests(unittest.TestCase):
                 self.assertIn(f"CONFIG_XIAOZHI_NETWORK_ETHERNET={'y' if selected == 'ethernet' else 'n'}", fragment)
 
 
-class WorkflowDiffTests(unittest.TestCase):
-    """Exercise the workflow's actual shell against small local Git histories."""
+class WorkflowSelectTests(unittest.TestCase):
+    """The fork always builds exactly the Vasiliy board variant."""
+
+    QUANDONG = {"board": "quandong/esp32-s3-spi-2.8", "name": "quandong-s3-dev"}
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
-        self.git("init", "-b", "main")
-        self.git("config", "user.email", "ci-test@example.invalid")
-        self.git("config", "user.name", "CI test")
         (self.root / "scripts").mkdir()
-        # Record the actual changed paths passed to the selector. Selection
-        # policy itself is tested above against real repository variants.
-        (self.root / "scripts/build.py").write_text(
-            "import json, sys\nprint(json.dumps(sys.stdin.read().splitlines()))\n"
-        )
-        self.commit_file("README.md")
-        self.base = self.git("rev-parse", "HEAD")
-        self.git("update-ref", "refs/remotes/origin/main", self.base)
         workflow = (ROOT / ".github/workflows/build.yml").read_text()
-        select = workflow.split("name: Select variants based on changes", 1)[1]
+        select = workflow.split("name: Select the Vasiliy board variant", 1)[1]
         self.script = textwrap.dedent(select.split("        run: |\n", 1)[1].split("\n  build:", 1)[0])
 
-    def git(self, *args):
-        return subprocess.check_output(
-            ["git", *args], cwd=self.root, text=True, stderr=subprocess.DEVNULL
-        ).strip()
+    def stub_selector(self, payload):
+        # Stub build.py: ignore its arguments and echo a canned payload.
+        (self.root / "scripts/build.py").write_text(
+            "import json, sys\n"
+            f"json.dump({payload!r}, sys.stdout)\n"
+        )
 
-    def commit_file(self, name):
-        path = self.root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(name + "\n")
-        self.git("add", ".")
-        self.git("commit", "-m", "test change")
-
-    def selected_paths(self, event="push", before=None, ref="refs/heads/main"):
+    def run_select(self):
         output = self.root / "github-output"
         env = dict(os.environ)
-        env.update({
-            "EVENT_NAME": event, "BEFORE_SHA": before or self.base,
-            "GITHUB_REF": ref, "GITHUB_WORKSPACE": str(self.root),
-            "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(self.root),
-            "GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"),
-        })
-        subprocess.run(
+        env.update({"GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(self.root)})
+        result = subprocess.run(
             ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", self.script],
-            cwd=self.root, env=env, capture_output=True, text=True, check=True,
+            cwd=self.root, env=env, capture_output=True, text=True,
         )
-        return json.loads(output.read_text().removeprefix("variants="))
+        return result, output
 
-    def test_normal_push_includes_only_changed_paths(self):
-        self.commit_file("main/boards/example/config.h")
-        self.assertEqual(self.selected_paths(), ["main/boards/example/config.h"])
+    def test_select_keeps_only_the_vasiliy_variant(self):
+        self.stub_selector([self.QUANDONG, {"board": "other/esp32-s3", "name": "decoy"}])
+        result, output = self.run_select()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        variants = json.loads(output.read_text().removeprefix("variants="))
+        self.assertEqual(variants, [self.QUANDONG])
 
-    def test_first_ci_branch_push_uses_main_merge_base(self):
-        self.git("checkout", "-b", "ci/example")
-        self.commit_file("main/application.cc")
-        self.assertEqual(
-            self.selected_paths(before="0" * 40, ref="refs/heads/ci/example"),
-            ["main/application.cc"],
+    def test_select_fails_without_exactly_one_vasiliy_variant(self):
+        payloads = (
+            [],
+            [{"board": "other/esp32-s3", "name": "decoy"}],
+            [self.QUANDONG, dict(self.QUANDONG)],
         )
-
-    def test_pr_excludes_main_changes_since_branching(self):
-        self.git("checkout", "-b", "feature")
-        self.commit_file("main/boards/changed/config.h")
-        self.git("checkout", "main")
-        self.commit_file("main/boards/unrelated/config.h")
-        self.git("merge", "--no-ff", "feature", "-m", "synthetic merge")
-        self.assertEqual(
-            self.selected_paths(event="pull_request"),
-            ["main/boards/changed/config.h"],
-        )
-
-    def test_rename_reports_both_board_paths(self):
-        self.commit_file("main/boards/old/config.h")
-        before = self.git("rev-parse", "HEAD")
-        (self.root / "main/boards/new").mkdir()
-        self.git("mv", "main/boards/old/config.h", "main/boards/new/config.h")
-        self.git("commit", "-m", "rename")
-        self.assertEqual(
-            set(self.selected_paths(before=before)),
-            {"main/boards/old/config.h", "main/boards/new/config.h"},
-        )
-
-    def test_missing_push_baseline_and_manual_run_include_all_files(self):
-        self.commit_file("main/boards/example/config.h")
-        for event, before in (("push", "1" * 40), ("workflow_dispatch", self.base)):
-            with self.subTest(event=event):
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                self.stub_selector(payload)
                 output = self.root / "github-output"
                 if output.exists():
                     output.unlink()
-                self.assertEqual(
-                    set(self.selected_paths(event=event, before=before)),
-                    set(self.git("ls-files").splitlines()),
-                )
+                result, _ = self.run_select()
+                self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":

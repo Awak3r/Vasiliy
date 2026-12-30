@@ -73,9 +73,9 @@ label[for="question"]{display:block;font-weight:600;margin:0 0 6px}textarea,inpu
  <div class="output"><h3>Доставка</h3><p class="meta" id="delivery" role="status">Проверяем…</p><button type="button" id="cancel-message" hidden>Отменить отправку</button></div>
 </section>
    <section id="memory" class="page" hidden aria-labelledby="mem-title">
-     <div class="head"><h2 id="mem-title">Память</h2><p class="sub">Записи не подписаны именем собеседника.</p></div>
-     <div class="row memory-tools"><input id="filter" type="search" placeholder="Поиск по записям" aria-label="Поиск по записям"><label><input type="checkbox" id="learn" disabled> Запоминать из обычных разговоров</label></div>
-     <p id="mem-status" class="meta" role="status"></p><ul class="rows" id="rows"></ul>
+     <div class="head"><h2 id="mem-title">Голосовая память</h2><p class="sub">Вася использует один профиль. Здесь видны его статус и число записей, но не содержание разговоров.</p></div>
+     <dl class="state"><div><dt>Память</dt><dd id="memory-enabled">Проверяем…</dd></div><div><dt>Записей</dt><dd id="memory-count">—</dd></div><div><dt>Снимок обновлён</dt><dd id="memory-updated">—</dd></div></dl>
+     <button id="refresh-memory" type="button">Обновить</button>
    </section>
    <section id="connection" class="page" hidden aria-labelledby="connection-title">
      <div class="head"><h2 id="connection-title">Подключение</h2><p class="sub">Что отвечает на проверку прямо сейчас.</p></div>
@@ -84,7 +84,7 @@ label[for="question"]{display:block;font-weight:600;margin:0 0 6px}textarea,inpu
    </section>
  </div>
 </div>
-<dialog id="edit"><form method="dialog"><h2 id="edit-title">Исправить запись</h2><label for="edit-value" id="edit-label">Новый текст</label><textarea id="edit-value" maxlength="360" rows="3"></textarea><div class="row"><button value="cancel" autofocus>Отмена</button><button type="submit" value="save" id="save">Сохранить</button></div></form></dialog>
+
 </main>
 <script>
 'use strict';
@@ -104,7 +104,7 @@ function mobileViewport(){
  document.documentElement.style.setProperty('--keyboard',keyboard?`${Math.round(inset)}px`:'0px');
  document.documentElement.style.setProperty('--mobile-view',vv && Math.abs(vv.scale-1)<.05?`${Math.round(vv.height)}px`:'100dvh');
 }
-function mobileMode(){ mobileViewport(); rows(); }
+function mobileMode(){ mobileViewport(); }
 window.visualViewport?.addEventListener('resize',mobileViewport);
 window.visualViewport?.addEventListener('scroll',mobileViewport);
 window.addEventListener('resize',mobileViewport);
@@ -125,6 +125,7 @@ function page(id){
  for(const b of document.querySelectorAll('[data-page]'))b.setAttribute('aria-pressed',String(b.dataset.page===id));
  for(const section of document.querySelectorAll('.page'))section.hidden=section.id!==id;
  if(id==='connection')status();
+ if(id==='memory')memoryStatus();
  if(id==='check')refreshIntercom();
  if(handset.matches)window.scrollTo(0,0);
 }
@@ -154,32 +155,21 @@ $('question').oninput=count;
 $('test').onsubmit=e=>{e.preventDefault();if(handset.matches)$('question').blur();sendMessage()};
 $('cancel-message').onclick=()=>sendMessage(true);
 count();refreshIntercom();setInterval(()=>{if(!document.hidden&&!$('check').hidden)refreshIntercom()},3000);
-const kinds={address:'Обращение',tone:'Тон',brevity:'Длина ответа',humor:'Шутки',support:'Поддержка',hobby:'Увлечение',goal:'Цель',learning:'Как объяснять',dislike:'Чего избегать',event:'Событие',story:'Разговор',plan:'План',asked:'Уже спросил',project:'Проект'};
-let data=null,memBusy=false,editKey=null,deleteMode=false;
-const expanded = new Set();
-function rows(){
- const q=$('filter').value.trim().toLowerCase();const found=Object.entries(data?.rules||{}).filter(([k,v])=>`${k} ${v}`.toLowerCase().includes(q)).sort(([a],[b])=>a.localeCompare(b,'ru'));
- $('rows').replaceChildren();if(!found.length){if(data)$('rows').append(element('li',q?'Ничего не найдено.':'Записей пока нет.','meta'));return}
- for(const [k,v] of found){
-  const [kind,topic]=k.split(':'),row=document.createElement('li'),actions=document.createElement('div');actions.className='row';
-  const title=`${kinds[kind]||kind}${topic?' · '+topic:''}`;
-  for(const [label,isDelete] of [['Исправить',false],['Удалить',true]]){
-   if(kind==='project'&&!isDelete)continue;
-   const b=element('button',label);b.type='button';b.onclick=()=>{if(memBusy)return;editKey=k;deleteMode=isDelete;$('edit-title').textContent=isDelete?'Удалить эту запись?':'Исправить запись';$('edit-value').hidden=$('edit-label').hidden=isDelete;$('save').textContent=isDelete?'Удалить':'Сохранить';$('edit-value').value=v;$('edit').returnValue='cancel';$('edit').showModal()};actions.append(b);
-  }
-  if(handset.matches){
-   const item=document.createElement('details');item.className='entry';item.open=expanded.has(k);
-   item.append(element('summary',title),element('p',v),actions);
-   item.ontoggle=()=>item.open?expanded.add(k):expanded.delete(k);row.append(item);
-  }else row.append(element('span',title,'meta'),element('p',v),actions);
-  $('rows').append(row);
- }
+let checkingMemory=false;
+async function memoryStatus(){
+ if(checkingMemory)return;checkingMemory=true;
+ try {
+  const state=await request('/api/panel/memory-status');
+  if(!state.available)throw new Error('Memory status unavailable');
+  $('memory-enabled').textContent=state.enabled?'Включена':'Выключена';
+  $('memory-count').textContent=String(state.count);
+  $('memory-updated').textContent=new Intl.DateTimeFormat('ru',{dateStyle:'short',timeStyle:'short'}).format(new Date(state.updated));
+ } catch {
+  $('memory-enabled').textContent='Нет данных от Васи';
+  $('memory-count').textContent=$('memory-updated').textContent='—';
+ } finally {checkingMemory=false}
 }
-async function memory(update){
- if(memBusy)return;memBusy=true;$('learn').disabled=true;
- try{data=await request('/api/memory',update?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(update)}:{});$('learn').checked=data.enabled;rows();msg('mem-status',update?'Изменение сохранено.':'')}
- catch(e){if(data)$('learn').checked=data.enabled;msg('mem-status',e.status===404?'Профиль не подключён к этой панели.':'Не удалось прочитать или изменить память.',true)}
- finally{memBusy=false;$('learn').disabled=!data}
-}
-$('filter').oninput=rows;$('learn').onchange=()=>memory({key:'enabled',enabled:$('learn').checked});$('edit').onclose=()=>{if($('edit').returnValue==='save'&&editKey){const value=deleteMode?'':$('edit-value').value.trim();if(deleteMode||value)memory({key:editKey,value});else msg('mem-status','Пустой текст не сохранён.',true)}editKey=null;};mobileMode();memory();
+$('refresh-memory').onclick=memoryStatus;
+setInterval(()=>{if(!document.hidden&&!$('memory').hidden)memoryStatus()},12000);
+mobileMode();
 </script></body></html>

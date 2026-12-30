@@ -114,6 +114,9 @@ func routesWithAudio(token string, turn talk, audio audioTalk, optional ...memor
 		if mem.store != nil && pcm == nil {
 			reply := mem.store.forget(req.Text)
 			if reply == "" {
+				reply = mem.store.remember(req.Text)
+			}
+			if reply == "" {
 				reply = mem.store.storyTurn(req.Text, time.Now())
 			}
 			if reply != "" {
@@ -223,12 +226,21 @@ func main() {
 	ui := flag.String("ui", "", "serve the local browser prototype from this directory")
 	panelHost := flag.String("panel-host", "", "explicit HTTPS host for the authenticated panel edge")
 	profilePath := flag.String("memory", "", "private profile JSON path; empty disables the memory feature")
+	statusPath := flag.String("memory-status-file", "", "read-only memory status projection for the owner panel")
 	exe, err := os.Executable()
 	if err != nil {
 		log.Fatal(err)
 	}
 	personality := flag.String("personality", filepath.Join(filepath.Dir(exe), "personality.md"), "optional robot personality file")
 	flag.Parse()
+	if *panelHost != "" && *profilePath != "" {
+		log.Fatal("public panel cannot open a memory profile")
+	}
+	if *statusPath != "" {
+		if err := checkMemorySummaryPath(*statusPath, *profilePath); err != nil {
+			log.Fatal(err)
+		}
+	}
 	if *previewLab && (*profilePath != "" || *ui != "" || *panelHost != "" || *port != 18790) {
 		log.Fatal("preview lab requires isolated port 18790 without memory or UI")
 	}
@@ -259,6 +271,10 @@ func main() {
 		if err != nil {
 			log.Fatalf("open memory: %v", err)
 		}
+		mem.summaryPath = *statusPath
+		if err := mem.publishSummary(); err != nil {
+			log.Print("memory: unable to publish status")
+		}
 		c.preferences = mem.preferences
 		c.memoryEpoch = func() uint64 { mem.mu.Lock(); defer mem.mu.Unlock(); return mem.epoch }
 		jobs := make(chan memoryJob, 4)
@@ -283,7 +299,7 @@ func main() {
 		}
 		sandbox := &codexClient{work: work, model: *model, personalityPath: *personality, instruction: faceInstructions}
 		defer sandbox.close()
-		handler = localUI(*ui, addr, token, handler, panelAPI(addr, withSearch(sandbox), localPanelWorker))
+		handler = localUI(*ui, addr, token, handler, panelAPI(addr, withSearch(sandbox), localPanelWorker, *statusPath))
 		if *panelHost != "" {
 			handler = publicPanel(*panelHost, addr, os.Getenv("VASILIY_PANEL_EDGE_KEY"), handler)
 		}

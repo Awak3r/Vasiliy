@@ -121,10 +121,13 @@ func panelWAV(pcm []byte) []byte {
 	return append(b, pcm...)
 }
 
-func panelAPI(addr string, dialog talk, worker panelWorker) http.Handler {
+func panelAPI(addr string, dialog talk, worker panelWorker, memoryStatus ...string) http.Handler {
 	mux := http.NewServeMux()
 	slot := make(chan struct{}, 1)
 	mux.HandleFunc("/api/panel/intercom", panelIntercom(worker))
+	if len(memoryStatus) == 1 {
+		mux.HandleFunc("GET /api/panel/memory-status", panelMemoryStatus(addr, memoryStatus[0]))
+	}
 	mux.HandleFunc("GET /api/panel/status", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
 		defer cancel()

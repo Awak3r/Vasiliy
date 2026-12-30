@@ -25,8 +25,9 @@ type profile struct {
 }
 
 type memory struct {
-	mu   sync.Mutex
-	path string
+	mu          sync.Mutex
+	path        string
+	summaryPath string
 	profile
 	epoch    uint64
 	awaiting string // Short answers apply to the very next turn only.
@@ -251,12 +252,23 @@ func (m *memory) learn(job memoryJob, raw string) error {
 
 func (m *memory) save(next profile) error {
 	next.prune(time.Now())
-	f, err := os.CreateTemp(filepath.Dir(m.path), ".profile-*")
+	if err := writePrivateJSON(m.path, next); err != nil {
+		return err
+	}
+	m.profile = next
+	if err := m.publishSummary(); err != nil {
+		log.Print("memory: unable to publish status")
+	}
+	return nil
+}
+
+func writePrivateJSON(path string, value any) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".profile-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(next)
+	err = json.NewEncoder(f).Encode(value)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -264,10 +276,7 @@ func (m *memory) save(next profile) error {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), m.path)
-	}
-	if err == nil {
-		m.profile = next
+		err = os.Rename(f.Name(), path)
 	}
 	return err
 }

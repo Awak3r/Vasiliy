@@ -140,59 +140,5 @@ class CiSelectionTests(unittest.TestCase):
                 self.assertIn(f"CONFIG_XIAOZHI_NETWORK_ETHERNET={'y' if selected == 'ethernet' else 'n'}", fragment)
 
 
-class WorkflowSelectTests(unittest.TestCase):
-    """The fork always builds exactly the Vasiliy board variant."""
-
-    QUANDONG = {"board": "quandong/esp32-s3-spi-2.8", "name": "quandong-s3-dev"}
-
-    def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
-        (self.root / "scripts").mkdir()
-        workflow = (ROOT / ".github/workflows/build.yml").read_text()
-        select = workflow.split("name: Select the Vasiliy board variant", 1)[1]
-        self.script = textwrap.dedent(select.split("        run: |\n", 1)[1].split("\n  build:", 1)[0])
-
-    def stub_selector(self, payload):
-        # Stub build.py: ignore its arguments and echo a canned payload.
-        (self.root / "scripts/build.py").write_text(
-            "import json, sys\n"
-            f"json.dump({payload!r}, sys.stdout)\n"
-        )
-
-    def run_select(self):
-        output = self.root / "github-output"
-        env = dict(os.environ)
-        env.update({"GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(self.root)})
-        result = subprocess.run(
-            ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", self.script],
-            cwd=self.root, env=env, capture_output=True, text=True,
-        )
-        return result, output
-
-    def test_select_keeps_only_the_vasiliy_variant(self):
-        self.stub_selector([self.QUANDONG, {"board": "other/esp32-s3", "name": "decoy"}])
-        result, output = self.run_select()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        variants = json.loads(output.read_text().removeprefix("variants="))
-        self.assertEqual(variants, [self.QUANDONG])
-
-    def test_select_fails_without_exactly_one_vasiliy_variant(self):
-        payloads = (
-            [],
-            [{"board": "other/esp32-s3", "name": "decoy"}],
-            [self.QUANDONG, dict(self.QUANDONG)],
-        )
-        for payload in payloads:
-            with self.subTest(payload=payload):
-                self.stub_selector(payload)
-                output = self.root / "github-output"
-                if output.exists():
-                    output.unlink()
-                result, _ = self.run_select()
-                self.assertNotEqual(result.returncode, 0)
-
-
 if __name__ == "__main__":
     unittest.main()

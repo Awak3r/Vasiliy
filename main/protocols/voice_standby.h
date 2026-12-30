@@ -17,12 +17,17 @@ public:
         std::lock_guard lock(mu_);
         if (closed_ || pending_ || wake_pending_ || active_) return false;
         pending_ = true;
+        ota_offer_ = false;
         result_ = intercom::Inbox::Unavailable;
         return true;
     }
     void Receive(const char* data, size_t n, bool binary) {
         std::unique_lock lock(mu_);
         if (closed_) return;
+        const std::string_view frame(data, n);
+        // Legacy servers could push this between any two standby frames,
+        // including just as the socket is upgraded to an active route.
+        if (!binary && frame == "ota!") return;
         if (active_) {
             lock.unlock();
             data_(data, n, binary);
@@ -33,7 +38,6 @@ public:
             hint_();
             return;
         }
-        const std::string_view frame(data, n);
         if (wake_pending_) {
             if (binary && (frame == "WE1" || (n >= 32 && n <= 44 && frame.starts_with("WA1")))) {
                 wake_reply_.assign(data, n);
@@ -50,9 +54,10 @@ public:
             wake_diag_ = frame != "ready";
             wake_link_ = frame == "ready2";
             result_ = intercom::Inbox::Ready;
-        } else if (frame == "empty" || frame == "empty1" || frame == "empty2") {
+        } else if (frame == "empty" || frame == "empty1" || frame == "empty2" || frame == "empty-ota2") {
             wake_diag_ = frame != "empty";
-            wake_link_ = frame == "empty2";
+            ota_offer_ = frame == "empty-ota2";
+            wake_link_ = frame == "empty2" || ota_offer_;
             result_ = intercom::Inbox::Empty;
         } else {
             closed_ = true;
@@ -78,6 +83,7 @@ public:
     bool BeginWake() {
         std::lock_guard lock(mu_);
         if (!wake_link_ || closed_ || active_ || pending_ || wake_pending_) return false;
+        ota_offer_ = false;
         wake_pending_ = true;
         wake_reply_.clear();
         return true;
@@ -86,6 +92,10 @@ public:
         std::unique_lock lock(mu_);
         if (!cv_.wait_for(lock, std::chrono::milliseconds(2400), [this] { return closed_ || !wake_pending_; })) closed_ = true;
         return closed_ ? std::string{} : std::move(wake_reply_);
+    }
+    bool HasOtaOffer() {
+        std::lock_guard lock(mu_);
+        return ota_offer_ && !closed_ && !active_ && !pending_ && !wake_pending_;
     }
     bool HasWakeDiagnostics() { std::lock_guard lock(mu_); return wake_diag_ && !closed_ && !active_; }
     bool Activate(Data data, std::function<void()> disconnected) {
@@ -100,7 +110,7 @@ private:
     std::mutex mu_;
     std::condition_variable cv_;
     bool closed_ = false, active_ = false, pending_ = false, wake_diag_ = false;
-    bool wake_link_ = false, wake_pending_ = false;
+    bool wake_link_ = false, wake_pending_ = false, ota_offer_ = false;
     std::string wake_reply_;
     intercom::Inbox result_ = intercom::Inbox::Unavailable;
     const std::function<void()> hint_;

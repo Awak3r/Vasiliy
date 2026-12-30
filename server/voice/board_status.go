@@ -52,6 +52,21 @@ func (b *boardTelemetry) load(path, key string) {
 
 func (b *boardTelemetry) read() boardSnapshot { b.mu.Lock(); defer b.mu.Unlock(); return b.value }
 
+// A valid authenticated standby poll confirms contact, not a new boot or an
+// open conversation. Keep frequent poll updates in RAM, not on the phone disk.
+func (b *boardTelemetry) standbyContact() {
+	if b.key == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.value.Firmware == "" {
+		return
+	}
+	now := time.Now().UTC()
+	b.value.LastSeen = &now
+}
+
 func (b *boardTelemetry) update(event, version string) {
 	if b.key == "" {
 		return

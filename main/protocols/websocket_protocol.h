@@ -22,7 +22,10 @@ public:
     bool OpenAudioChannel() override;
     bool SupportsIntercom() const override;
     bool OpenIntercomChannel() override;
-    static intercom::Inbox PollIntercomInbox();
+    static intercom::Inbox PollIntercomInbox(uint64_t& ota_offer);
+    // Main loop claims the ticket; worker reports its expiry or 0 on failure.
+    static bool AckStandbyOta(uint64_t offer, std::function<bool()> can_write,
+                              std::function<void(int64_t)> done);
     static void DropStandby();
     // false: no negotiated idle link, so the caller may use HTTPS. true with
     // empty reply: attempted; do not resend the same candidate.

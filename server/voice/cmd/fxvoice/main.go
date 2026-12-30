@@ -49,6 +49,9 @@ func gate(secret, id string, next http.Handler) http.Handler {
 		if flags := r.Header.Values("X-Voice-Wake-Link"); upgrade && h.Get("X-Voice-Standby") == "1" && len(flags) == 1 && flags[0] == "1" {
 			h.Set("X-Voice-Wake-Link", "1")
 		}
+		if flags := r.Header.Values("X-Voice-Ota"); upgrade && h.Get("X-Voice-Standby") == "1" && len(flags) == 1 && flags[0] == "2" {
+			h.Set("X-Voice-Ota", "2")
+		}
 		if upgrade {
 			h.Set("Connection", "Upgrade")
 			h.Set("Upgrade", "websocket")

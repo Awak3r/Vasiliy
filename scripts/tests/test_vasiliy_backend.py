@@ -1,0 +1,85 @@
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import vasiliy_deploy_infinix as w
+
+
+def elf(text):
+ return b"\x7fELF\x02\x01\x01" + b"\0"*9 + b"\x03\0\xb7\0" + b"\0"*44 + text
+
+
+class Site:
+ def __init__(self, path):
+  self.root=path; self.panel=path/'panel'; self.panel.mkdir()
+  self.window=self.panel/'ota-window.env'
+  self.targets={w.VOICE:path/'current/voice','vasiliy-fx-gate':path/'fx/fxvoice'}
+  for role,p in self.targets.items():
+   p.parent.mkdir(); p.write_bytes(elf(role.encode())); p.chmod(0o700)
+  self.old={r:p.read_bytes() for r,p in self.targets.items()}
+  self.pids={r:i for i,r in enumerate((w.VOICE, *w.SIBLINGS),1)}
+  self.health_fail=False; self.calls=[]
+ def pid(self,role): return self.pids[role]
+ def binary(self,pid,path): return path.read_bytes()
+ def restart_role(self,role): self.calls.append(role); self.pids[role]+=20
+ def voice_env(self,pid): return {}
+ def ota_status(self):
+  if self.targets[w.VOICE].read_bytes()==self.old[w.VOICE]: return None
+  return {'phase':'inactive','voice_active':False,'intercom_state':'empty'}
+ def status(self,role,key): return {'connected':False} if role=='board' else {'state':'empty'}
+ def health(self):
+  if self.health_fail and self.targets[w.VOICE].read_bytes()!=self.old[w.VOICE]:
+   raise w.Refuse('candidate failed')
+
+class BackendTests(unittest.TestCase):
+ def test_backend_pair_rolls_back_after_failed_verification(self):
+  with tempfile.TemporaryDirectory() as d:
+   site=Site(Path(d)); site.health_fail=True
+   roles=tuple(site.targets); next_pair=[elf(b'new voice'),elf(b'new gate')]
+   with self.assertRaisesRegex(w.Refuse,'candidate failed'):
+    w.deploy_backend(site,tuple(w.sha(site.old[r]) for r in roles),tuple(map(w.sha,next_pair)),next_pair)
+   self.assertEqual([site.targets[r].read_bytes() for r in roles],[site.old[r] for r in roles])
+   self.assertEqual(site.calls,[*roles,*reversed(roles)])
+   self.assertEqual(site.pid('vasiliy-robot'),2)
+
+ def test_backend_pair_updates_only_the_two_pinned_binaries(self):
+  with tempfile.TemporaryDirectory() as d:
+   site=Site(Path(d)); roles=tuple(site.targets); next_pair=[elf(b'new voice'),elf(b'new gate')]
+   w.deploy_backend(site,tuple(w.sha(site.old[r]) for r in roles),tuple(map(w.sha,next_pair)),next_pair)
+   self.assertEqual(site.calls,list(roles))
+   self.assertEqual([site.targets[r].read_bytes() for r in roles],next_pair)
+   self.assertEqual({p.read_bytes() for p in (site.panel/'backend-rollback').glob('*/*')},set(site.old.values()))
+
+ def test_cli_rejects_candidate_digest_before_ssh(self):
+  with tempfile.TemporaryDirectory() as d:
+   one = Path(d)/"voice"; one.write_bytes(elf(b"one"))
+   two = Path(d)/"gate"; two.write_bytes(elf(b"two"))
+   cmd=[sys.executable,str(Path(__file__).resolve().parents[1]/"vasiliy-deploy.py"),"backend",str(one),str(two),
+        "--current-voice-sha256","1"*64,"--current-gate-sha256","2"*64,
+        "--approve-voice-sha256","3"*64,"--approve-gate-sha256",w.sha(two.read_bytes()),"--confirm-quiet"]
+   p=subprocess.run(cmd,capture_output=True,text=True,timeout=5)
+   self.assertEqual(p.returncode,1,p.stderr)
+   self.assertIn("do not match approved SHA-256",p.stderr)
+
+ def test_no_backend_switch_during_active_ota(self):
+  with tempfile.TemporaryDirectory() as d:
+   site=Site(Path(d)); roles=tuple(site.targets); next_pair=[elf(b"new voice"),elf(b"new gate")]
+   site.voice_env=lambda _: {"VOICE_OTA_SHA256":"1"*64}
+   site.ota_status=lambda: {"phase":"offered","voice_active":False,"intercom_state":"empty"}
+   with self.assertRaises(w.Refuse):
+    w.deploy_backend(site,tuple(w.sha(site.old[r]) for r in roles),tuple(map(w.sha,next_pair)),next_pair)
+   self.assertEqual(site.calls,[])
+
+ def test_gate_only_after_confirmed_ota_does_not_restart_voice(self):
+  with tempfile.TemporaryDirectory() as d:
+   site=Site(Path(d)); roles=tuple(site.targets); next_pair=[site.old[w.VOICE],elf(b"new gate")]
+   site.voice_env=lambda _: {"VOICE_OTA_SHA256":"1"*64}
+   site.ota_status=lambda: {"phase":"boot_confirmed","voice_active":False,"intercom_state":"empty"}
+   old_voice=site.pid(w.VOICE)
+   w.deploy_backend(site,tuple(w.sha(site.old[r]) for r in roles),tuple(map(w.sha,next_pair)),next_pair)
+   self.assertEqual(site.calls,["vasiliy-fx-gate"])
+   self.assertEqual(site.pid(w.VOICE),old_voice)
+   self.assertEqual(site.targets["vasiliy-fx-gate"].read_bytes(),next_pair[1])

@@ -132,7 +132,7 @@ func (o *otaRelease) offer(w http.ResponseWriter, r *http.Request, reply map[str
 	app := request.Application
 	if app.Version == o.to && app.ELF == o.targetELF {
 		o.closed.Store(true)
-		log.Printf("OTA: boot reported version=%s ELF matched", o.to)
+		log.Printf("OTA: boot reported version=%s ELF matched sha256=%s", o.to, o.targetELF)
 		return
 	}
 	if app.Version == o.from && app.ELF == o.sourceELF && time.Until(o.deadline) > 6*time.Minute && !o.closed.Load() && o.offered.CompareAndSwap(false, true) {

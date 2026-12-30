@@ -359,6 +359,7 @@ void Application::Run() {
         } else if (bits & MAIN_EVENT_CLOCK_TICK) {
             PollIntercom();
         }
+        HandleStandbyOta();
         ShowStartupWakeWordHint();
     }
 }
@@ -471,7 +472,8 @@ bool Application::CanReceiveIntercom() const {
 
 void Application::PollIntercom() {
     const auto now = esp_timer_get_time();
-    if (wake_pending_.load() || intercom_poll_running_ || now < intercom_next_poll_us_ || !CanReceiveIntercom() ||
+    if (wake_pending_.load() || intercom_poll_running_ || standby_ota_ack_running_ || standby_ota_offer_ ||
+        standby_ota_ack_expires_ || now < intercom_next_poll_us_ || !CanReceiveIntercom() ||
         !audio_service_.IsPlaybackIdle()) return;
     intercom_next_poll_us_ = now + kIntercomPollIntervalUs;
     if (!protocol_->SupportsIntercom()) return;
@@ -480,12 +482,14 @@ void Application::PollIntercom() {
     intercom_poll_epoch_ = intercom_network_epoch_;
     if (xTaskCreate([](void* arg) {
             auto* app = static_cast<Application*>(arg);
+            uint64_t ota_offer = 0;
             const auto result = app->GetDeviceState() == kDeviceStateIdle
-                ? WebsocketProtocol::PollIntercomInbox() : intercom::Inbox::Empty;
-            app->Schedule([app, result]() {
+                ? WebsocketProtocol::PollIntercomInbox(ota_offer) : intercom::Inbox::Empty;
+            app->Schedule([app, result, ota_offer]() {
                 app->intercom_poll_running_ = false;
                 const bool hint = std::exchange(app->intercom_hint_pending_, false);
                 if (app->intercom_poll_epoch_ != app->intercom_network_epoch_) return;
+                app->standby_ota_offer_ = ota_offer;
                 const bool normal = result == intercom::Inbox::Ready || result == intercom::Inbox::Empty;
                 app->intercom_next_poll_us_ = esp_timer_get_time() +
                     (normal ? kIntercomPollIntervalUs : kIntercomPollBackoffUs);
@@ -496,6 +500,48 @@ void Application::PollIntercom() {
         }, "inbox", 6144, this, 2, nullptr) != pdPASS) {
         intercom_poll_running_ = false;
     }
+}
+
+void Application::HandleStandbyOta() {
+    const auto offer = std::exchange(standby_ota_offer_, 0);
+    const auto ack_expires = std::exchange(standby_ota_ack_expires_, 0);
+    if ((!offer && !ack_expires) || !CanReceiveIntercom() || wake_pending_.load() ||
+        !audio_service_.IsPlaybackIdle() || local_timer_deadline_.load() != 0) return;
+    // A user/network event may have arrived while this iteration was running.
+    constexpr EventBits_t conflicts = MAIN_EVENT_TOGGLE_CHAT | MAIN_EVENT_START_LISTENING |
+        MAIN_EVENT_WAKE_WORD_DETECTED | MAIN_EVENT_INTERCOM_HINT | MAIN_EVENT_SCHEDULE |
+        MAIN_EVENT_NETWORK_CONNECTED | MAIN_EVENT_NETWORK_DISCONNECTED;
+    if (xEventGroupGetBits(event_group_) & conflicts) return;
+    if (ack_expires) {
+        if (esp_timer_get_time() >= ack_expires) return;
+        // Atomically arbitrate the final reboot against QueueWakeCheck on the audio task.
+        if (wake_pending_.exchange(true)) return;
+        // A completed wake check can queue a hit before releasing wake_pending_.
+        if (xEventGroupGetBits(event_group_) & conflicts) {
+            wake_pending_ = false;
+            return;
+        }
+        ESP_LOGI(TAG, "Standby OTA acknowledged; rebooting");
+        Reboot();
+        return;
+    }
+    const auto network_epoch = intercom_network_epoch_;
+    const auto wake_epoch = wake_epoch_.load();
+    standby_ota_ack_running_ = WebsocketProtocol::AckStandbyOta(offer,
+        [this, wake_epoch] {
+            // Recheck the thread-safe guards just before the worker writes.
+            return wake_epoch == wake_epoch_.load() && !wake_pending_.load() &&
+                   local_timer_deadline_.load() == 0 && audio_service_.IsPlaybackIdle() &&
+                   !(xEventGroupGetBits(event_group_) & conflicts);
+        },
+        [this, network_epoch, wake_epoch](int64_t expires) {
+            Schedule([this, network_epoch, wake_epoch, expires] {
+                standby_ota_ack_running_ = false;
+                if (network_epoch == intercom_network_epoch_ && wake_epoch == wake_epoch_.load()) {
+                    standby_ota_ack_expires_ = expires;
+                }
+            });
+        });
 }
 
 void Application::BeginIntercom() {

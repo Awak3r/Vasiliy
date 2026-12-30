@@ -156,6 +156,9 @@ private:
     std::atomic<uint32_t> wake_epoch_{0};
     bool intercom_poll_running_ = false;
     bool intercom_hint_pending_ = false;
+    uint64_t standby_ota_offer_ = 0;
+    bool standby_ota_ack_running_ = false;
+    int64_t standby_ota_ack_expires_ = 0;
     uint32_t intercom_network_epoch_ = 0;
     uint32_t intercom_poll_epoch_ = 0;
     uint32_t intercom_sequence_ = 0;
@@ -200,6 +203,7 @@ private:
     void PollLocalTimer();
     bool CanReceiveIntercom() const;
     void PollIntercom();
+    void HandleStandbyOta();
     void BeginIntercom();
     void DisconnectIntercomTransport();
     void FinishIntercom(bool cancel);

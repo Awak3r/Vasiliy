@@ -3,16 +3,20 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"github.com/gorilla/websocket"
+	"log"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 // Only the watch-capable firmware receives unsolicited hints. Old firmware
 // keeps the request/response inbox. The hint contains no audio or text.
-func (b *bridge) waitStandby(c *websocket.Conn, hello *message, diagnostics, wakeLink bool) (func(), error) {
+// V2 boards may receive an OTA command in the reply to an empty watch.
+func (b *bridge) waitStandby(c *websocket.Conn, hello *message, diagnostics, wakeLink, boardContact, otaV2 bool) (func(), error) {
 	var subscribe chan struct{}
+	var otaTicket uint64
 	var done, joined chan struct{}
 	var writing sync.Mutex
 	put := func(s string) error {
@@ -47,7 +51,17 @@ func (b *bridge) waitStandby(c *websocket.Conn, hello *message, diagnostics, wak
 			return nil, errors.New("standby closed")
 		}
 		frame := string(p)
+		if frame == "ota-ack" && otaV2 {
+			if b.acknowledgeOtaTrigger(otaTicket, time.Now()) {
+				log.Print("OTA: standby trigger acknowledged; awaiting bootstrap")
+			}
+			otaTicket = 0
+			continue
+		}
 		watch := frame == "watch" || (diagnostics && strings.HasPrefix(frame, "watch d1 "))
+		if watch && boardContact {
+			b.board.standbyContact()
+		}
 		if diagnostics && watch {
 			b.wakeDiag.record(frame, time.Now())
 		}
@@ -63,6 +77,7 @@ func (b *bridge) waitStandby(c *websocket.Conn, hello *message, diagnostics, wak
 		b.intercom.mu.Lock()
 		b.intercom.expire(time.Now())
 		state := "empty"
+		intercomBusy := b.intercom.state == "queued" || b.intercom.state == "sending"
 		if b.intercom.state == "queued" {
 			state = "ready"
 		}
@@ -99,11 +114,20 @@ func (b *bridge) waitStandby(c *websocket.Conn, hello *message, diagnostics, wak
 		} else if watch && diagnostics {
 			state += "1"
 		}
+		trigger := false
+		if watch && otaV2 && state == "empty2" && !intercomBusy && len(b.active) == 0 {
+			if ticket := b.reserveOtaTrigger(time.Now()); ticket != 0 {
+				otaTicket, state, trigger = ticket, "empty-ota2", true
+			}
+		}
 		err = put(state)
 		writing.Unlock()
 		if err != nil {
 			cleanup()
 			return nil, err
+		}
+		if trigger {
+			log.Printf("OTA: standby trigger sent; awaiting acknowledgement")
 		}
 	}
 }

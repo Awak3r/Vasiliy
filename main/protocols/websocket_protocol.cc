@@ -3,6 +3,7 @@
 #include "wake_diag.h"
 #include <esp_timer.h>
 #include <atomic>
+#include <new>
 #include "application.h"
 #include "board.h"
 #include "display.h"
@@ -62,11 +63,14 @@ struct ParkedVoice {
     std::shared_ptr<StandbyDispatch> route;
     std::string auth;
     int64_t checked = 0;
+    uint64_t ota_offer = 0;
+    int64_t ota_expires = 0;
 };
 std::mutex park_mutex;
 ParkedVoice parked;
 unsigned park_epoch = 0;
 int64_t park_after = 0;
+constexpr int64_t kParkedLifetimeUs = 14'000'000;
 
 // Move ownership out before calling transport code; TLS shutdown joins a task.
 ParkedVoice TakeParked(const std::string& auth) {
@@ -77,12 +81,16 @@ ParkedVoice TakeParked(const std::string& auth) {
         link = std::exchange(parked, {});
     }
     if (link.socket && link.socket->IsConnected() && link.auth == auth &&
-        esp_timer_get_time() - link.checked < 14'000'000) return link;
+        esp_timer_get_time() - link.checked < kParkedLifetimeUs) return link;
     return {};
 }
 
 #if defined(CONFIG_BOARD_TYPE_QUANDONG_S3_DEV_2_8_LCD) && CONFIG_LOG_MAXIMUM_LEVEL <= 3
-intercom::Inbox PollParked(const std::string& endpoint, const std::string& auth) {
+uint64_t ota_sequence = 0;
+// Stay well inside the server's retry window even if TLS stalls.
+constexpr int64_t kOtaOfferLifetimeUs = 5'000'000;
+
+intercom::Inbox PollParked(const std::string& endpoint, const std::string& auth, uint64_t& ota_offer) {
     ParkedVoice link;
     unsigned epoch;
     {
@@ -101,7 +109,8 @@ intercom::Inbox PollParked(const std::string& endpoint, const std::string& auth)
         link.socket = Board::GetInstance().GetNetwork()->CreateWebSocket(2);
         if (!link.socket) return failed();
         link.auth = auth;
-        auto route = link.route = std::make_shared<StandbyDispatch>([] { Application::GetInstance().NotifyIntercomHint(); });
+        auto route = link.route = std::make_shared<StandbyDispatch>(
+            [] { Application::GetInstance().NotifyIntercomHint(); });
         auto& ws = *link.socket;
         ws.SetHeader("Authorization", auth.c_str());
         ws.SetHeader("Protocol-Version", "1");
@@ -110,19 +119,31 @@ intercom::Inbox PollParked(const std::string& endpoint, const std::string& auth)
         ws.SetHeader("X-Voice-Standby", "1");
         ws.SetHeader("X-Voice-Wake-Diag", "1");
         ws.SetHeader("X-Voice-Wake-Link", "1");
+        ws.SetHeader("X-Voice-Ota", "2");
         ws.OnData([route](const char* p, size_t n, bool binary) { route->Receive(p, n, binary); });
         ws.OnDisconnected([route]() { route->Disconnect(); });
         EnablePong(link.socket);
         if (!ws.Connect(endpoint.c_str())) return failed();
     }
     const auto watch = link.route->HasWakeDiagnostics() ? wake_diag::Watch() : std::string("watch");
+    const auto watch_started = esp_timer_get_time();
     if (!link.route->Begin() || !link.socket->Send(watch)) return failed();
     auto result = link.route->Wait();
     if (result == intercom::Inbox::Unavailable) return failed();
     link.checked = esp_timer_get_time();
     {
         std::lock_guard lock(park_mutex);
-        if (epoch == park_epoch) parked = std::move(link);
+        if (epoch == park_epoch && !parked.socket) {
+            link.ota_offer = 0;
+            link.ota_expires = watch_started + kOtaOfferLifetimeUs;
+            if (link.checked < link.ota_expires && link.route->HasOtaOffer()) {
+                if (++ota_sequence == 0) ++ota_sequence;
+                link.ota_offer = ota_sequence;
+            }
+            parked = std::move(link);
+            // Return a ticket only for the specific response just re-parked.
+            ota_offer = parked.ota_offer;
+        }
     }
     return result;
 }
@@ -131,15 +152,64 @@ intercom::Inbox PollParked(const std::string& endpoint, const std::string& auth)
 
 void WebsocketProtocol::DropStandby() { (void)TakeParked({}); }
 
+bool WebsocketProtocol::AckStandbyOta(uint64_t offer, std::function<bool()> can_write,
+                                     std::function<void(int64_t)> done) {
+#if defined(CONFIG_BOARD_TYPE_QUANDONG_S3_DEV_2_8_LCD) && CONFIG_LOG_MAXIMUM_LEVEL <= 3
+    // Sending and TLS teardown may block. Claim on the main loop, then write
+    // off-loop with exclusive ownership of the exact parked link.
+    struct AckJob {
+        ParkedVoice link;
+        unsigned epoch;
+        std::function<bool()> can_write;
+        std::function<void(int64_t)> done;
+    };
+    auto job = std::unique_ptr<AckJob>(new (std::nothrow) AckJob{{}, 0, std::move(can_write), std::move(done)});
+    if (!job) return false;
+    {
+        std::lock_guard lock(park_mutex);
+        if (!offer || parked.ota_offer != offer || !parked.socket ||
+            esp_timer_get_time() >= parked.ota_expires ||
+            !parked.route->HasOtaOffer()) return false;
+        job->epoch = ++park_epoch;
+        job->link = std::exchange(parked, {});
+    }
+    auto* arg = job.release();
+    if (xTaskCreate([](void* data) {
+            {
+                std::unique_ptr<AckJob> work(static_cast<AckJob*>(data));
+                const auto& link = work->link;
+                const auto current = [&] {
+                    std::lock_guard lock(park_mutex);
+                    return work->epoch == park_epoch && esp_timer_get_time() < link.ota_expires;
+                };
+                const auto live = [&] { return link.route->HasOtaOffer() && link.socket->IsConnected(); };
+                const bool sent = work->can_write() && current() && live() &&
+                                  link.socket->Send("ota-ack") && current() && live();
+                work->done(sent ? link.ota_expires : 0);
+            }
+            vTaskDelete(nullptr);
+        }, "ota_ack", 4096, arg, 2, nullptr) == pdPASS) return true;
+    // No writer was started. Return the connection without the OTA ticket.
+    job.reset(arg);
+    job->link.ota_offer = 0;
+    {
+        std::lock_guard lock(park_mutex);
+        if (job->epoch == park_epoch && !parked.socket) parked = std::move(job->link);
+    }
+#endif
+    return false;
+}
+
 bool WebsocketProtocol::CheckWakeStandby(std::string& sealed, std::string& reply, int64_t& sent_at) {
 #if defined(CONFIG_BOARD_TYPE_QUANDONG_S3_DEV_2_8_LCD) && CONFIG_LOG_MAXIMUM_LEVEL <= 3
     ParkedVoice link;
     unsigned epoch;
     {
         std::lock_guard lock(park_mutex);
-        if (!parked.socket || esp_timer_get_time() - parked.checked >= 14'000'000) return false;
+        if (!parked.socket || esp_timer_get_time() - parked.checked >= kParkedLifetimeUs) return false;
         epoch = park_epoch;
         link = std::exchange(parked, {});
+        link.ota_offer = 0;  // A wake borrower supersedes the OTA offer.
     }
     auto park = [&] {
         std::lock_guard lock(park_mutex);
@@ -252,7 +322,8 @@ bool WebsocketProtocol::SupportsIntercom() const {
 #endif
 }
 
-intercom::Inbox WebsocketProtocol::PollIntercomInbox() {
+intercom::Inbox WebsocketProtocol::PollIntercomInbox(uint64_t& ota_offer) {
+    ota_offer = 0;
     Settings settings("websocket", false);
     int version = settings.GetInt("version");
     auto endpoint = VoiceEndpoint(settings.GetString("url"), version);
@@ -262,7 +333,7 @@ intercom::Inbox WebsocketProtocol::PollIntercomInbox() {
 
 #if defined(CONFIG_BOARD_TYPE_QUANDONG_S3_DEV_2_8_LCD) && CONFIG_LOG_MAXIMUM_LEVEL <= 3
     if (endpoint == intercom::kFxVoice) {
-        auto result = PollParked(endpoint, auth);
+        auto result = PollParked(endpoint, auth, ota_offer);
         if (result != intercom::Inbox::Unavailable) return result;
     }
 #endif

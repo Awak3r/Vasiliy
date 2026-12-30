@@ -56,6 +56,7 @@ type bridge struct {
 	asr                                         string
 	direct                                      bool
 	ota                                         *otaRelease
+	otaTrigger                                  otaTrigger
 }
 
 func eq(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
@@ -64,6 +65,7 @@ func (b *bridge) routes() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /internal/board", b.board.serve)
 	m.HandleFunc("GET /internal/wake-diag", b.wakeDiag.serve)
+	m.HandleFunc("GET /internal/ota-status", b.otaStatusServe)
 	m.HandleFunc("/internal/intercom", b.intercom.serve)
 	m.HandleFunc("GET /voice/healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok\n") })
 	m.HandleFunc("POST /voice/bootstrap/{key}", func(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +131,7 @@ func (b *bridge) socket(w http.ResponseWriter, r *http.Request) {
 	if standby {
 		wakeLink := r.Header.Get("X-Voice-Wake-Link") == "1"
         if wakeLink { c.SetReadLimit(maxStandbyWake) }
-        cleanup, err := b.waitStandby(c, &hello, r.Header.Get("X-Voice-Wake-Diag") == "1", wakeLink)
+        cleanup, err := b.waitStandby(c, &hello, r.Header.Get("X-Voice-Wake-Diag") == "1", wakeLink, boardClient.MatchString(r.Header.Get("Client-Id")), len(r.Header.Values("X-Voice-Ota")) == 1 && r.Header.Get("X-Voice-Ota") == "2")
         c.SetReadLimit(8 << 10)
 		if err != nil {
 			return

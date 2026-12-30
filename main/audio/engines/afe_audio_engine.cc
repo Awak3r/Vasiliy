@@ -11,6 +11,13 @@
 #include <esp_vadn_models.h>
 
 #include "audio_service.h"
+#if defined(CONFIG_BOARD_TYPE_QUANDONG_S3_DEV_2_8_LCD) && CONFIG_USE_AFE_WAKE_WORD && CONFIG_USE_AUDIO_PROCESSOR && CONFIG_LOG_MAXIMUM_LEVEL <= 3
+#include "application.h"
+#include "wake_clip.h"
+#include <new>
+// Owned exclusively by the AFE task; large allocations use PSRAM on this board.
+static std::unique_ptr<WakeClip> wake_clip;
+#endif
 #include "wake_words/custom_wake_word.h"
 
 #define TAG "AfeAudioEngine"
@@ -406,6 +413,9 @@ void AfeAudioEngine::ApplyPendingReset() {
     if (!reset_pending_.exchange(false)) {
         return;
     }
+#if defined(CONFIG_BOARD_TYPE_QUANDONG_S3_DEV_2_8_LCD) && CONFIG_USE_AFE_WAKE_WORD && CONFIG_USE_AUDIO_PROCESSOR && CONFIG_LOG_MAXIMUM_LEVEL <= 3
+    if (wake_clip) wake_clip->Reset();
+#endif
     // Discard audio recorded before (re)activation. Holding input_buffer_mutex_
     // serializes the reset against Feed(); fetch/reset both run in this task.
     std::lock_guard<std::mutex> lock(input_buffer_mutex_);
@@ -459,6 +469,20 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
 
 #if CONFIG_SEND_WAKE_WORD_DATA
     wake_word_audio_cache_.Store(result->data, result->data_size / sizeof(int16_t));
+#endif
+#if defined(CONFIG_BOARD_TYPE_QUANDONG_S3_DEV_2_8_LCD) && CONFIG_USE_AFE_WAKE_WORD && CONFIG_USE_AUDIO_PROCESSOR && CONFIG_LOG_MAXIMUM_LEVEL <= 3
+    auto& app = Application::GetInstance();
+    if (!wake_clip) wake_clip.reset(new (std::nothrow) WakeClip);
+    if (wake_clip) {
+        if (result->wakeup_state == WAKENET_DETECTED || !app.CanCaptureWake()) {
+            wake_clip->Reset();
+        } else if (wake_clip->Feed(result->data, result->data_size / sizeof(int16_t),
+                                   result->vad_state == VAD_SPEECH, result->vad_cache,
+                                   result->vad_cache_size > 0 ? result->vad_cache_size / sizeof(int16_t) : 0)) {
+            app.QueueWakeCheck(wake_clip->Data(), wake_clip->Size());
+            wake_clip->Reset();
+        }
+    }
 #endif
     if (result->wakeup_state != WAKENET_DETECTED) {
         return;

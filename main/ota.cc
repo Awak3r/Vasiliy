@@ -1,5 +1,7 @@
 #include "ota.h"
 #include "ota_resume.h"
+#include "intercom.h"
+#include <psa/crypto.h>
 #include "assets/lang_config.h"
 #include "cjson_utils.h"
 #include "protocols/protocol.h"
@@ -91,6 +93,10 @@ Ota::~Ota() {
 std::string Ota::GetCheckVersionUrl() {
     Settings settings("wifi", false);
     std::string url = settings.GetString("ota_url");
+#if defined(CONFIG_BOARD_TYPE_QUANDONG_S3_DEV_2_8_LCD) && CONFIG_LOG_MAXIMUM_LEVEL <= 3
+    // Keep the installed credential in NVS; never send that URL to the relay.
+    if (url.rfind("https://ota.awak3r.ru/voice/bootstrap/", 0) == 0) return intercom::kFxBootstrap;
+#endif
     if (!IsValidUrl(url)) {
         ESP_LOGW(TAG, "Ignoring invalid saved OTA URL; using the default");
         url.clear();
@@ -137,7 +143,35 @@ NetworkResult<> Ota::CheckVersion() {
 
     auto http = SetupHttp();
 
-    std::string data = board.GetSystemInfoJson();
+    std::string data;
+    if (url == intercom::kFxBootstrap) {
+        Settings ws("websocket", false);
+        auto auth = intercom::Authorization(ws.GetString("token"));
+        if (auth.empty() || psa_crypto_init() != PSA_SUCCESS) {
+            return std::unexpected(NetworkError::ProtocolError());
+        }
+        auto input = "vasiliy-fx-ota-v1:" + auth.substr(7);
+        uint8_t digest[32];
+        size_t size = 0;
+        if (psa_hash_compute(PSA_ALG_SHA_256, reinterpret_cast<const uint8_t*>(input.data()),
+                             input.size(), digest, sizeof(digest), &size) != PSA_SUCCESS || size != 32) {
+            return std::unexpected(NetworkError::ProtocolError());
+        }
+        auto hex = [](const uint8_t* bytes) {
+            constexpr char digits[] = "0123456789abcdef";
+            std::string result;
+            for (int i = 0; i < 32; ++i) {
+                result += digits[bytes[i] >> 4];
+                result += digits[bytes[i] & 15];
+            }
+            return result;
+        };
+        http->SetHeader("Authorization", "Bearer " + hex(digest));
+        data = R"({"board":{"name":"quandong-s3-dev"},"application":{"version":")" + current_version_ +
+               R"(","elf_sha256":")" + hex(app_desc->app_elf_sha256) + R"("}})";
+    } else {
+        data = board.GetSystemInfoJson();
+    }
     const auto root_start = data.find_first_not_of(" \r\n\t");
     const auto root_end = data.find_last_not_of(" \r\n\t");
     if (root_start != std::string::npos && data[root_start] == '{' && data[root_end] == '}') {
@@ -187,6 +221,27 @@ NetworkResult<> Ota::CheckVersion() {
         return std::unexpected(NetworkError::ProtocolError());
     }
 
+    if (url == intercom::kFxBootstrap) {
+        // The relay cannot provision a token, a broker or another update host.
+        for (auto item = root->child; item; item = item->next) {
+            if (!item->string || (strcmp(item->string, "server_time") && strcmp(item->string, "firmware"))) {
+                cJSON_Delete(root);
+                return std::unexpected(NetworkError::ProtocolError());
+            }
+        }
+        auto fw = cJSON_GetObjectItem(root, "firmware");
+        auto link = fw ? cJSON_GetObjectItem(fw, "url") : nullptr;
+        if (fw && (!cJSON_IsString(link) || !intercom::FxFirmware(link->valuestring))) {
+            cJSON_Delete(root);
+            return std::unexpected(NetworkError::ProtocolError());
+        }
+        auto ws = cJSON_AddObjectToObject(root, "websocket");
+        if (!ws || !cJSON_AddStringToObject(ws, "url", intercom::kFxVoice.data()) ||
+            !cJSON_AddNumberToObject(ws, "version", 1)) {
+            cJSON_Delete(root);
+            return std::unexpected(NetworkError::ProtocolError());
+        }
+    }
     has_activation_code_ = false;
     has_activation_challenge_ = false;
     cJSON *activation = cJSON_GetObjectItem(root, "activation");

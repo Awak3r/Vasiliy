@@ -53,6 +53,12 @@ func TestVoiceEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkVoiceReply(t, c, pcm)
+}
+
+func checkVoiceReply(t *testing.T, c *websocket.Conn, pcm []int16) {
+	t.Helper()
+	var err error
 	defer c.Close()
 	c.SetReadDeadline(time.Now().Add(60 * time.Second))
 	if err = c.WriteJSON(map[string]any{"type": "hello", "version": 1, "transport": "websocket", "audio_params": map[string]any{"format": "opus", "sample_rate": 16000, "channels": 1, "frame_duration": 60}}); err != nil {
@@ -481,6 +487,28 @@ func TestOTAOfferPreservesVoice(t *testing.T) {
 		if key == "wrong" && res.Code != 404 || key != "wrong" && (res.Code != 200 || res.Body.String() != "signed image" || res.Header().Get("Content-Length") != "12") {
 			t.Fatalf("download: %d %v %q", res.Code, res.Header(), res.Body)
 		}
+	}
+}
+
+func TestSlowPreviewUsesOneDecode(t *testing.T) {
+	calls := make(chan struct{}, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls <- struct{}{}
+		if len(calls) == 1 {
+			time.Sleep(2100 * time.Millisecond)
+		}
+		fmt.Fprint(w, `{"text":"сколько минут в часе"}`)
+	}))
+	defer server.Close()
+	d := &decoder{silero: true}
+	d.samples = make([]int16, 16000)
+	d.voiced, d.quiet = 9000, 5760
+	var draft earlyASR
+	draft.observe(t.Context(), server.URL, d, true)
+	d.quiet += 5760
+	text, err := draft.finish(t.Context(), server.URL, d)
+	if text != "сколько минут в часе" || err != nil || len(calls) != 1 {
+		t.Fatalf("reply=%q err=%v decodes=%d", text, err, len(calls))
 	}
 }
 

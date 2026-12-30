@@ -7,6 +7,7 @@
 #include <esp_timer.h>
 
 #include <string>
+#include <atomic>
 #include <mutex>
 #include <deque>
 #include <memory>
@@ -20,6 +21,8 @@
 #include "device_state.h"
 #include "device_state_machine.h"
 #include "notify/notify_player.h"
+#include "local_timer.h"
+#include "intercom.h"
 
 // Main event bits
 #define MAIN_EVENT_SCHEDULE             (1 << 0)
@@ -38,6 +41,8 @@
 #define MAIN_EVENT_PLAYBACK_DRAINED     (1 << 13)
 #define MAIN_EVENT_STARTUP_HINT_TIMEOUT (1 << 14)
 #define MAIN_EVENT_PROTOCOL_PENDING (1 << 15)
+#define MAIN_EVENT_LOCAL_TIMER (1 << 16)
+#define MAIN_EVENT_INTERCOM_HINT (1 << 17)
 
 enum AecMode {
     kAecOff,
@@ -82,7 +87,12 @@ public:
      * Schedule a callback to be executed in the main task
      */
     void Schedule(std::function<void()>&& callback);
+    void NotifyIntercomHint() { xEventGroupSetBits(event_group_, MAIN_EVENT_INTERCOM_HINT); }
     void NotifyProtocolPending() { xEventGroupSetBits(event_group_, MAIN_EVENT_PROTOCOL_PENDING); }
+    bool CanCaptureWake();
+    void QueueWakeCheck(const int16_t* pcm, int count);
+    void ReceiveLocalTimer(const cJSON* root, std::string_view wire);
+    int LocalTimerRemaining() const;
 
     /**
      * Alert with status, message, emotion and optional sound
@@ -137,6 +147,23 @@ private:
     std::unique_ptr<Protocol> protocol_;
     EventGroupHandle_t event_group_ = nullptr;
     esp_timer_handle_t clock_timer_handle_ = nullptr;
+    esp_timer_handle_t local_timer_handle_ = nullptr;
+    local_timer::Timer local_timer_;
+    // Read by WebSocket hello and sleep policy. -1 means expired but not yet dismissed.
+    std::atomic<int64_t> local_timer_deadline_{0};
+    bool network_connected_ = false;
+    std::atomic<bool> wake_pending_{false};
+    std::atomic<uint32_t> wake_epoch_{0};
+    bool intercom_poll_running_ = false;
+    bool intercom_hint_pending_ = false;
+    uint32_t intercom_network_epoch_ = 0;
+    uint32_t intercom_poll_epoch_ = 0;
+    uint32_t intercom_sequence_ = 0;
+    std::atomic<uint32_t> intercom_id_{0};  // Captured by WebSocket receive callbacks.
+    int64_t intercom_next_poll_us_ = 0;
+    int64_t intercom_deadline_us_ = 0;
+    int64_t intercom_close_grace_us_ = 0;
+    intercom::Receive intercom_receive_;
     esp_timer_handle_t startup_wake_word_hint_timer_ = nullptr;
     DeviceStateMachine state_machine_;
     ListeningMode listening_mode_ = kListeningModeAutoStop;
@@ -170,6 +197,13 @@ private:
     void HandleNetworkDisconnectedEvent();
     void HandleActivationDoneEvent();
     void HandleWakeWordDetectedEvent();
+    void PollLocalTimer();
+    bool CanReceiveIntercom() const;
+    void PollIntercom();
+    void BeginIntercom();
+    void DisconnectIntercomTransport();
+    void FinishIntercom(bool cancel);
+    void PublishLocalTimer();
     void ContinueOpenAudioChannel(ListeningMode mode);
     void BeginWakeWordInvoke(const std::string& wake_word);
     void ContinueWakeWordInvoke(const std::string& wake_word);

@@ -22,6 +22,7 @@
 
 class LvglFont;
 class LvglImage;
+namespace local_timer { struct Snapshot; }
 
 class Theme {
 public:
@@ -48,6 +49,8 @@ public:
     // an unsupported operation. For asynchronous displays, true does not promise that the
     // physical refresh has already completed. Callers are free to ignore the result.
     virtual bool SetEmotion(const char* emotion);
+    virtual bool SupportsLocalTimer() const { return false; }
+    virtual void SetLocalTimer(const local_timer::Snapshot&) {}
     virtual void SetChatMessage(const char* role, const char* content);
     // Remove a matching message without clearing newer content, when supported.
     virtual void RemoveChatMessage(const char* role, const char* content) {}

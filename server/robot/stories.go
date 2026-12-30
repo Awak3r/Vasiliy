@@ -18,6 +18,9 @@ var activities = []struct{ name, stem, question string }{
 	{"выступление", "выступлен", "Как прошло выступление?"},
 	{"олимпиада", "олимпиад", "Как прошла олимпиада?"},
 	{"соревнования", "соревнован", "Как прошли соревнования?"},
+	{"самолёт", "модель самол", "Как дела с моделью самолёта?"},
+	{"пазл", "пазл", "Как там пазл, много осталось собрать?"},
+	{"рисунок", "рисунок", "Как продвигается рисунок?"},
 }
 var tomorrowPlan = regexp.MustCompile(`^(?:у меня завтра|завтра у меня|я завтра сдаю|завтра я сдаю) (?:будет |будут )?([а-яё]+)(?: по (?:математике|русскому|английскому|физике|истории|биологии|химии|геометрии|алгебре|информатике|шахматам|плаванию|футболу))?$`)
 var outcome = regexp.MustCompile(`(?:^| )(?:сдал[аи]?|написал[аи]?|прош[её]л[аи]?|прошла|прошли|выиграл[аи]?|проиграл[аи]?|получил[аи]?|закончил[аи]?|справил(?:ся|ась)|отменили|перенесли|отмен[её]н[ао]?)(?: |$)`)
@@ -26,15 +29,43 @@ var addressPrefix = regexp.MustCompile(`^(?:вася|василий|вась|в�
 
 var shortResult = regexp.MustCompile(`^(?:на (?:пять|четыре|три|два|отлично|хорошо|[2-5])|(?:я )?(?:сдал[аи]?|выиграл[аи]?|проиграл[аи]?|справил(?:ся|ась))|отменили|перенесли|отлично|хорошо|не очень)$`)
 
-func (m *memory) storyTurn(text string, now time.Time) string {
-	if strings.Contains(text, "?") {
-		return ""
-	}
+func storyText(text string) string {
 	lower := strings.ToLower(strings.Trim(text, " ,.!"))
-	lower = addressPrefix.ReplaceAllString(strings.Join(strings.Fields(strings.ReplaceAll(lower, ",", " ")), " "), "")
+	return addressPrefix.ReplaceAllString(strings.Join(strings.Fields(strings.ReplaceAll(lower, ",", " ")), " "), "")
+}
+
+// A hobby or an arbitrary remembered quote is not an invitation to follow up.
+func projectStart(s string) string {
+	s = strings.TrimPrefix(s, "сегодня ")
+	s = strings.Replace(s, "я сегодня ", "я ", 1)
+	switch strings.ReplaceAll(s, "ё", "е") {
+	case "я начал собирать модель самолета", "я начала собирать модель самолета", "я собираю модель самолета":
+		return "самолёт"
+	case "я начал собирать пазл", "я начала собирать пазл", "я собираю пазл":
+		return "пазл"
+	case "я начал новый рисунок", "я начала новый рисунок", "я рисую картину":
+		return "рисунок"
+	}
+	return ""
+}
+
+var declineFollowUp = regexp.MustCompile(`^(?:не хочу (?:об этом говорить|обсуждать|рассказывать)|давай не сейчас|не спрашивай(?: об этом)?|сменим тему|не сейчас)$`)
+var projectResult = regexp.MustCompile(`^(?:я )?(?:уже )?(?:закончил[аи]?|доделал[аи]?|собрал[аи]?|готово|почти готово|ещё нет|еще нет)$`)
+var projectDone = regexp.MustCompile(`^я (?:уже )?(?:собрал[аи]?|закончил[аи]?|доделал[аи]?|дорисовал[аи]?|бросил[аи]?) `)
+
+func (m *memory) endFollowUp() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.Enabled {
+	m.awaiting = ""
+}
+
+func (m *memory) storyTurn(text string, now time.Time) string {
+	lower := storyText(text)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	awaiting := m.awaiting
+	m.awaiting = ""
+	if !m.Enabled || strings.Contains(text, "?") || privateTurn(text) {
 		return ""
 	}
 	now = now.In(robotZone)
@@ -43,10 +74,37 @@ func (m *memory) storyTurn(text string, now time.Time) string {
 	if greeting.MatchString(lower) {
 		return m.greet(next, now)
 	}
+	if reply := m.correctInterest(next, lower, now); reply != "" {
+		return reply
+	}
+	if reply, ok := m.projectTurn(next, awaiting, lower, now); ok {
+		return reply
+	}
+	if key, quote := gameStory(next, awaiting, lower, now); key != "" {
+		next.Rules[key] = quote
+		next.Updated[key] = now.UnixNano()
+		if err := m.save(next); err != nil {
+			return "Не удалось сохранить историю."
+		}
+		if key == "story:шахматы" && gameResult.MatchString(lower) {
+			m.awaiting = key
+		}
+		return ""
+	}
 	match := tomorrowPlan.FindStringSubmatch(lower)
+	project := projectStart(lower)
+	// The event timestamp already captures today's date.
+	lower = strings.TrimPrefix(lower, "сегодня ")
+	if strings.HasPrefix(lower, "я сегодня ") {
+		lower = "я " + strings.TrimPrefix(lower, "я сегодня ")
+	}
 	for _, a := range activities {
 		planned, asked := "plan:"+a.name, "asked:"+a.name
-		if match != nil && (match[1] == a.name || match[1] == "контрольную" && a.name == "контрольная") {
+		isProject := a.name == "самолёт" || a.name == "пазл" || a.name == "рисунок"
+		if project == a.name || !isProject && match != nil && (match[1] == a.name || match[1] == "контрольную" && a.name == "контрольная") {
+			if isProject && (next.Rules[planned] != "" || next.Rules[asked] != "") {
+				return ""
+			}
 			if next.Rules[planned] == lower && sameDay(next.Updated[planned], now) {
 				return ""
 			}
@@ -63,10 +121,23 @@ func (m *memory) storyTurn(text string, now time.Time) string {
 			continue
 		}
 		elapsed := now.Sub(time.Unix(0, next.Updated[asked]))
-		if next.Rules[asked] != "" && elapsed >= 0 && elapsed < 2*time.Minute && shortResult.MatchString(lower) {
+		answering := awaiting == asked && next.Rules[asked] != "" && elapsed >= 0 && elapsed < 2*time.Minute
+		if answering && declineFollowUp.MatchString(lower) {
+			delete(next.Rules, asked)
+			delete(next.Updated, asked)
+			if err := m.save(next); err != nil {
+				return "Хорошо. Не удалось удалить заметку о вопросе."
+			}
+			return "Хорошо, сменим тему."
+		}
+		if answering && (isProject && projectResult.MatchString(lower) || !isProject && shortResult.MatchString(lower)) {
 			lower = a.name + ": " + lower
 		} else {
-			if !strings.Contains(lower, a.stem) || !outcome.MatchString(lower) || !safeRule(lower) {
+			finished := outcome.MatchString(lower)
+			if isProject {
+				finished = projectDone.MatchString(lower)
+			}
+			if !strings.Contains(lower, a.stem) || !finished || !safeRule(lower) {
 				continue
 			}
 			if !strings.HasPrefix(lower, "я ") && !strings.HasPrefix(lower, a.name+" ") {
@@ -92,6 +163,11 @@ func sameDay(stamp int64, now time.Time) bool {
 	return time.Unix(0, stamp).In(robotZone).Format("2006-01-02") == now.In(robotZone).Format("2006-01-02")
 }
 
+func promptDue(stamp int64, now time.Time) bool {
+	day := time.Unix(0, stamp).In(robotZone)
+	return !now.Before(time.Date(day.Year(), day.Month(), day.Day()+1, 16, 0, 0, 0, robotZone))
+}
+
 func (m *memory) greet(next profile, now time.Time) string {
 	if sameDay(next.LastPrompt, now) {
 		return ""
@@ -101,9 +177,7 @@ func (m *memory) greet(next profile, now time.Time) string {
 		if next.Rules[planned] == "" {
 			continue
 		}
-		day := time.Unix(0, next.Updated[planned]).In(robotZone)
-		due := time.Date(day.Year(), day.Month(), day.Day()+1, 16, 0, 0, 0, robotZone)
-		if now.Before(due) {
+		if !promptDue(next.Updated[planned], now) {
 			continue
 		}
 		delete(next.Rules, planned)
@@ -114,9 +188,10 @@ func (m *memory) greet(next profile, now time.Time) string {
 		if err := m.save(next); err != nil {
 			return ""
 		}
+		m.awaiting = asked
 		return "Привет! " + a.question
 	}
-	return ""
+	return m.askProject(next, now)
 }
 
 func storyClause(s string) bool {
@@ -130,6 +205,9 @@ func validQuote(key, value string) bool {
 	case "story":
 		return storyClause(value) || safeRule(value)
 	case "plan", "asked":
+		if kind == "plan" && projectStart(value) == strings.TrimPrefix(key, "plan:") {
+			return true
+		}
 		return safeRule(strings.ReplaceAll(strings.ToLower(value), "завтра", "на следующий день"))
 	}
 	return safeRule(value)

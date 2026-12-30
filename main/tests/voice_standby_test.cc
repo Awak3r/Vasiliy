@@ -1,0 +1,71 @@
+#include "protocols/voice_standby.h"
+#include "wake_diag.h"
+#include <cassert>
+#include <thread>
+int main() {
+    StandbyDispatch route;
+    int audio = 0, closed = 0;
+    route.Receive("ready", 5, true);
+    assert(!route.Begin());
+    int hints = 0;
+    StandbyDispatch live([&] { ++hints; });
+    live.Receive("wake!", 5, false);
+    assert(hints == 1);
+    assert(live.Begin());
+    std::thread worker([&] { live.Receive("empty", 5, false); });
+    auto state = live.Wait();
+    worker.join();
+    assert(state == intercom::Inbox::Empty);
+    assert(live.Begin());
+    live.Receive("wake!", 5, false);
+    assert(hints == 2);
+    live.Receive("ready", 5, false);
+    assert(live.Wait() == intercom::Inbox::Ready);
+    assert(live.Activate([&](const char*, size_t, bool binary) { audio += binary; }, [&] { ++closed; }));
+    assert(!live.Begin());
+    live.Receive("opus", 4, true);
+    live.Disconnect();
+    assert(audio == 1 && closed == 1);
+    assert(wake_diag::Watch() == "watch d1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0");
+    wake_diag::Note(wake_diag::Candidate);
+    wake_diag::Drop(wake_decision::DropReason::Expired, 4900999);
+    assert(wake_diag::Watch() == "watch d1 1 0 0 0 0 0 1 0 1 0 0 4900 0 0 0 0 0 0 0 0 0");
+    const auto service = wake_diag::ParseServiceTiming("123,456");
+    assert(service.asr_ms == 123 && service.gate_ms == 456);
+    assert(wake_diag::ParseServiceTiming("123,99").gate_ms == 0);
+    assert(wake_diag::ParseServiceTiming("99999999999,0").gate_ms == 0);
+    wake_diag::RecordTiming({10, 11, 12, 13, 14, service.asr_ms, service.gate_ms});
+    assert(wake_diag::Watch().ends_with(" 1 10 11 12 13 14 123 456 0"));
+    StandbyDispatch diag;
+    assert(diag.Begin());
+    assert(!diag.HasWakeDiagnostics());
+    diag.Receive("empty1", 6, false);
+    assert(diag.Wait() == intercom::Inbox::Empty);
+    assert(diag.HasWakeDiagnostics());
+    assert(diag.Begin());
+    diag.Receive("ready1", 6, false);
+    assert(diag.Wait() == intercom::Inbox::Ready);
+    StandbyDispatch wake;
+    assert(!wake.BeginWake());
+    assert(wake.Begin());
+    wake.Receive("empty2", 6, false);
+    assert(wake.Wait() == intercom::Inbox::Empty);
+    assert(wake.HasWakeDiagnostics());
+    assert(wake.BeginWake());
+    assert(!wake.Begin());
+    std::string answer = "WA1" + std::string(29, '\0');
+    wake.Receive(answer.data(), answer.size(), true);
+    assert(wake.WaitWake() == answer);
+    assert(wake.Activate([](const char*, size_t, bool) {}, [] {}));
+    assert(!wake.BeginWake());
+    StandbyDispatch bad;
+    assert(bad.Begin());
+    bad.Receive("empty!", 6, false);
+    assert(bad.Wait() == intercom::Inbox::Unavailable);
+    assert(!bad.Activate({}, {}));
+    StandbyDispatch lost;
+    assert(lost.Begin());
+    lost.Disconnect();
+    assert(lost.Wait() == intercom::Inbox::Unavailable);
+    assert(!lost.Begin());
+}

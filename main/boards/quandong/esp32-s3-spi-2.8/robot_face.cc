@@ -12,6 +12,10 @@
 #include <cstring>
 #include <cstdio>
 #include <string_view>
+#include <utility>
+
+LV_FONT_DECLARE(font_noto_sans_basic_30_4);
+LV_FONT_DECLARE(font_noto_sans_basic_16_4);
 
 namespace {
 struct Run { int count; uint32_t argb; };
@@ -50,6 +54,8 @@ lv_obj_t* Decoration(lv_obj_t* parent, const lv_image_dsc_t& image) {
     return object;
 }
 constexpr uint32_t kBlue = 0x68c3ff;
+constexpr uint32_t kAmber = 0xffd083;
+constexpr int kTimerBarWidth = 228;
 // Default to the classic face without winter decorations or the eye offset.
 constexpr bool kWinterSkinEnabled = false;
 // Rendering plus SPI transfers share time with audio. Panel scan timing is independent.
@@ -122,12 +128,42 @@ void RobotFaceDisplay::SetupUI() {
     lv_obj_set_size(bar_, 226, 8);
     lv_obj_align(bar_, LV_ALIGN_CENTER, 0, 7);
     lv_obj_set_style_bg_color(bar_, lv_color_hex(kBlue), LV_PART_INDICATOR);
+    timer_readout_ = lv_label_create(face_);
+    lv_obj_set_style_text_font(timer_readout_, &font_noto_sans_basic_30_4, 0);
+    lv_obj_set_style_text_align(timer_readout_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(timer_readout_, width() - 24);
+    lv_obj_align(timer_readout_, LV_ALIGN_TOP_MID, 0, 140);
+    timer_caption_ = lv_label_create(face_);
+    lv_obj_set_style_text_font(timer_caption_, &font_noto_sans_basic_16_4, 0);
+    lv_obj_set_style_text_color(timer_caption_, lv_color_hex(0xedf5ff), 0);
+    lv_obj_set_style_text_align(timer_caption_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_size(timer_caption_, width() - 24, 23);
+    lv_label_set_long_mode(timer_caption_, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_align(timer_caption_, LV_ALIGN_TOP_MID, 0, 183);
+    timer_bar_ = lv_bar_create(face_);
+    lv_obj_set_size(timer_bar_, kTimerBarWidth, 5);
+    lv_obj_align(timer_bar_, LV_ALIGN_TOP_MID, 0, 209);
+    lv_bar_set_range(timer_bar_, 0, kTimerBarWidth);
+    lv_obj_set_style_bg_color(timer_bar_, lv_color_hex(0x222d38), LV_PART_MAIN);
+    for (auto part : {LV_PART_MAIN, LV_PART_INDICATOR}) {
+        lv_obj_set_style_pad_all(timer_bar_, 0, part);
+        lv_obj_set_style_radius(timer_bar_, LV_RADIUS_CIRCLE, part);
+    }
+    Hidden(timer_readout_, true);
+    Hidden(timer_caption_, true);
+    Hidden(timer_bar_, true);
     Hidden(face_, true);
     timer_ = lv_timer_create([](lv_timer_t* timer) {
         static_cast<RobotFaceDisplay*>(lv_timer_get_user_data(timer))->Render();
     }, kFramePeriodMs, this);
     auto* refresh = lv_display_get_refr_timer(lv_obj_get_display(face_));
     if (refresh) lv_timer_set_period(refresh, kFramePeriodMs);
+}
+
+void RobotFaceDisplay::SetLocalTimer(const local_timer::Snapshot& snapshot) {
+    // Keep LVGL and SPI work on their task, not the application/audio path.
+    std::lock_guard lock(timer_snapshot_mutex_);
+    pending_timer_snapshot_ = snapshot;
 }
 
 bool RobotFaceDisplay::SetEmotion(const char* emotion) {
@@ -209,10 +245,35 @@ void RobotFaceDisplay::UpdateScene(DeviceState state) {
 
 void RobotFaceDisplay::Render() {
     UpdateScene(Application::GetInstance().GetDeviceState());
+    std::optional<local_timer::Snapshot> snapshot;
+    {
+        std::lock_guard lock(timer_snapshot_mutex_);
+        snapshot.swap(pending_timer_snapshot_);
+    }
+    if (snapshot) {
+        timer_snapshot_ = std::move(*snapshot);
+        displayed_seconds_ = -1;
+        lv_label_set_text(timer_caption_, timer_snapshot_.label.c_str());
+    }
     const bool service = state_ == kDeviceStateActivating && show_service_eyes_;
-    const bool visible = (Visible(state_) || service) && !show_stock_status_;
+    const auto now = esp_timer_get_time();
+    const auto tick = lv_tick_get();
+    const bool done = timer_snapshot_.phase == local_timer::Phase::Alert && now < timer_snapshot_.until_us;
+    const bool running = timer_snapshot_.RemainingUs(now) > 0;
+    const bool timer_scene = state_ == kDeviceStateIdle && (done || (running && !show_stock_status_));
+    const auto lift_at = [this, tick]() {
+        const float u = eye_motion::Ease((tick - timer_lift_since_) / 230.f);
+        return timer_lift_from_ + ((timer_scene_ ? -22.f : 0.f) - timer_lift_from_) * u;
+    };
+    if (timer_scene != timer_scene_) {
+        timer_lift_from_ = state_ == kDeviceStateIdle ? lift_at() : 0.f;
+        timer_lift_since_ = tick;
+        timer_scene_ = timer_scene;
+    }
+    const bool visible = ((Visible(state_) || service) && !show_stock_status_) || timer_scene;
     const auto age = lv_tick_elaps(since_);
-    const uint8_t level = visible && state_ == kDeviceStateIdle ? eye_motion::IdleEyes::Brightness(age) : 100;
+    const uint8_t level = visible && state_ == kDeviceStateIdle && !timer_scene ?
+                          eye_motion::IdleEyes::Brightness(age) : 100;
     if (dim_ != level) {
         if (auto* light = Board::GetInstance().GetBacklight()) {
             if (dim_ == 100) previous_light_ = light->brightness();
@@ -222,9 +283,12 @@ void RobotFaceDisplay::Render() {
     }
     Hidden(face_, !visible);
     if (!visible) return;
+    Hidden(timer_readout_, !timer_scene);
+    Hidden(timer_caption_, !timer_scene || timer_snapshot_.label.empty());
+    Hidden(timer_bar_, !timer_scene);
     Hidden(label_, !service && state_ != kDeviceStateConnecting && state_ != kDeviceStateUpgrading);
     if constexpr (kWinterSkinEnabled) {
-        const bool plain = service || state_ == kDeviceStateStarting ||
+        const bool plain = timer_scene || service || state_ == kDeviceStateStarting ||
                            state_ == kDeviceStateConnecting || state_ == kDeviceStateUpgrading;
         Hidden(cap_, plain);
         Hidden(pom_, plain);
@@ -243,11 +307,41 @@ void RobotFaceDisplay::Render() {
         }
         return;
     }
+    if (timer_scene) {
+        DrawTimer(tick, now, done, lift_at());
+        return;
+    }
     DrawEyes(lv_tick_elaps(since_), state_ == kDeviceStateStarting,
-             state_ == kDeviceStateConnecting || service);
+             state_ == kDeviceStateConnecting || service, state_ == kDeviceStateIdle ? lift_at() : 0.f);
 }
 
-void RobotFaceDisplay::DrawEyes(uint32_t age, bool boot, bool connecting) {
+void RobotFaceDisplay::DrawTimer(uint32_t tick, int64_t now, bool done, float lift) {
+    const int phase = static_cast<int>((tick + 1800) % 5300) - 5200;
+    const float open = phase >= -180 && phase <= 0 ? .10f + .90f * std::abs((phase + 90) / 90.f) : 1.f;
+    const int h = std::lround((done ? 46.f : 82.f * open) * 4);
+    const int y = std::lround((114.f + lift + 1.8f * std::sin((tick % 8482) / 1350.f)) * 4);
+    for (size_t i = 0; i < eyes_.size(); ++i) {
+        DrawEye(i, h, done ? 64 : 0, 0, 0, 0, y % 4);
+        lv_obj_set_pos(eyes_[i], 110 + 100 * i - kEyeWidth / 2, y / 4 - kEyeHeight / 2);
+    }
+    const int seconds = done ? 0 : timer_snapshot_.SecondsLeft(now);
+    if (displayed_seconds_ != seconds) {
+        if (done) lv_label_set_text_static(timer_readout_, "Время вышло");
+        else if (seconds >= 3600) {
+            lv_label_set_text_fmt(timer_readout_, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60);
+        } else lv_label_set_text_fmt(timer_readout_, "%02d:%02d", seconds / 60, seconds % 60);
+        const auto color = lv_color_hex(seconds <= 5 ? kAmber : kBlue);
+        lv_obj_set_style_text_color(timer_readout_, color, 0);
+        lv_obj_set_style_bg_color(timer_bar_, color, LV_PART_INDICATOR);
+        displayed_seconds_ = seconds;
+    }
+    const int progress = done ? kTimerBarWidth : static_cast<int>(
+        (kTimerBarWidth * timer_snapshot_.RemainingUs(now) + timer_snapshot_.duration_us - 1) /
+        timer_snapshot_.duration_us);
+    if (lv_bar_get_value(timer_bar_) != progress) lv_bar_set_value(timer_bar_, progress, LV_ANIM_OFF);
+}
+
+void RobotFaceDisplay::DrawEyes(uint32_t age, bool boot, bool connecting, float extra_lift) {
     constexpr float pi = 3.14159265f;
     const bool speaking = state_ == kDeviceStateSpeaking || state_ == kDeviceStateNotifying;
     const auto phase = age % 9100;
@@ -286,7 +380,7 @@ void RobotFaceDisplay::DrawEyes(uint32_t age, bool boot, bool connecting) {
         mood_.to == eye_motion::kNeutral) {
         expression = eye_motion::AfterReply(last_reply_, now-reply_end_);
     }
-    float x = state[0], y = state[1];
+    float x = state[0], y = state[1] + extra_lift;
     expression[4] = std::clamp(expression[4]+state[4], -1.f, 1.f);
     const auto [look,lift,mood_left,mood_right,arc,mood_tilt,slope,lid,bounce] = expression;
     const auto mood_age = now - mood_.started;

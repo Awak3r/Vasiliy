@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Панель Василия</title><style>
+
+:root{color-scheme:light;--ink:#172634;--dim:#4d6273;--line:#cbd9e3;--surface:#fff;--tone:#e8f0f7;--primary:#225f96;--bad:#9d362c;--okay:#236044}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:#f0f4f8;color:var(--ink);font:16px/1.48 'Segoe UI',sans-serif}main{max-width:1120px;padding:clamp(12px,4vw,36px);margin:auto}h1,h2,p,dl,dd,figure{margin:0}
+.office{min-height:580px;display:grid;grid-template-columns:210px minmax(0,1fr);background:var(--surface);border:1px solid #b5c5d5;border-radius:10px;overflow:hidden}.rail{padding:22px 18px;background:var(--tone);border-right:1px solid var(--line);min-width:0}.rail h1,.head h2{font-size:23px;line-height:1.15;font-weight:650}.sub,.meta{color:var(--dim);font-size:14px}.sub{margin-top:5px}.links{display:grid;gap:2px;margin-top:22px}.links button{font:inherit;text-align:left;border:0;background:none;color:var(--ink);padding:8px;min-height:44px;cursor:pointer}.links button[aria-pressed=true]{background:var(--surface);font-weight:600}.display{display:block;width:100%;border:0;aspect-ratio:4/3;background:#0b0c0d}.lens{margin-top:24px}.workspace{padding:24px clamp(14px,4vw,44px);min-width:0}.head{margin-bottom:20px}
+label[for="question"]{display:block;font-weight:600;margin:0 0 6px}textarea,input[type=search],button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:5px}textarea,input[type=search]{width:100%;padding:9px 10px;background:var(--surface)}textarea{min-height:76px;resize:vertical}input[type=checkbox]{accent-color:var(--primary)}button{min-height:44px;padding:7px 12px;background:none;cursor:pointer}button:disabled,input:disabled{opacity:.55;cursor:default}button:hover:not(:disabled){background:var(--tone)}#send,#save{background:var(--primary);border-color:var(--primary);color:white;font-weight:600}#send:hover:not(:disabled),#save:hover:not(:disabled){background:#16456d}:focus-visible{outline:2px solid #236cad;outline-offset:3px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.actions{justify-content:space-between;margin-top:5px}.file{position:relative;display:inline-flex;align-items:center;min-height:44px;overflow:hidden;color:var(--primary);font-size:14px;text-decoration:underline;text-underline-offset:.2em}.file input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}.file:focus-within{outline:2px solid #236cad;outline-offset:2px}#filename{overflow-wrap:anywhere}#msg{min-height:21px;margin:6px 0}.warn,.na{color:var(--bad)}.output{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}output{display:block;overflow-wrap:anywhere;white-space:pre-wrap}.reply{font-size:19px;margin-top:7px}audio{display:block;width:100%;height:40px;margin-top:12px}.stage{display:flex;flex-wrap:wrap;column-gap:20px;row-gap:5px;margin:14px 0 0;color:var(--dim);font-size:13px}.stage div{display:flex;gap:6px;align-items:baseline}.stage dd{font-variant-numeric:tabular-nums;color:var(--ink)}
+.state div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;padding:9px 0;border-top:1px solid var(--line)}.state dd{text-align:right;overflow-wrap:anywhere;color:var(--dim)}.state .ok{color:var(--okay)}.state .na{color:var(--bad)}.memory-tools{gap:7px 18px}.memory-tools input[type=search]{max-width:270px;min-height:44px}.memory-tools label{min-height:44px;display:inline-flex;align-items:center;gap:4px}#mem-status{margin:6px 0}.rows{list-style:none;padding:0;margin:6px 0}.rows li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 20px;align-items:center;border-top:1px solid var(--line);padding:9px 0;overflow-wrap:anywhere}.rows span,.rows p{grid-column:1}.rows span{color:var(--dim);font-size:13px}.rows .row{grid-column:2;grid-row:1 / span 2}.rows button{font-size:14px}dialog{border:1px solid var(--line);border-radius:5px;color:var(--ink);background:var(--surface);width:min(90vw,450px)}dialog form{display:grid;gap:12px}dialog::backdrop{background:#15203088}
+@media (max-width:620px){.office{grid-template-columns:minmax(0,1fr)}.rail{display:grid;grid-template-columns:minmax(0,1fr) minmax(84px,120px);gap:8px;border-right:0;border-bottom:1px solid var(--line);padding:14px}.lens{grid-column:2;grid-row:1;margin:0}.links{grid-column:1/-1;display:flex;flex-wrap:wrap;margin:0}.workspace{padding-top:17px}.rows li{display:block}.rows .row{margin-top:8px}}
+
+.disclosure .details-title{display:none}
+.disclosure[open]{margin-top:0}
+@media (min-width:621px){
+ .disclosure:not([open]) .stage{display:flex}
+}
+@media (max-width:620px){
+ :root{--bottom-nav:calc(58px + env(safe-area-inset-bottom,0px));--keyboard:0px;--mobile-view:100dvh}
+ body{background:var(--surface)}
+ main{padding:0 0 var(--bottom-nav)}
+ .office{border:0;border-radius:0;min-height:calc(var(--mobile-view) - var(--bottom-nav));overflow:visible}
+ .rail{grid-template-columns:minmax(0,1fr) 63px;align-items:center;padding:10px 14px;min-height:64px}
+ .rail h1{font-size:21px}
+ .rail .sub{font-size:12px;margin-top:3px}
+ .lens{overflow:hidden;border-radius:4px}
+ .links{position:fixed;z-index:5;inset:auto 0 0;min-height:var(--bottom-nav);margin:0;padding:4px max(8px,env(safe-area-inset-right)) env(safe-area-inset-bottom,0px) max(8px,env(safe-area-inset-left));display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;background:var(--surface);border-top:1px solid var(--line)}
+ .links button{font-size:14px;text-align:center;padding:5px 3px;border-radius:5px;min-height:48px}
+ .links button[aria-pressed=true]{background:var(--tone);color:var(--primary)}
+ .keyboard-open{--bottom-nav:0px}
+ .keyboard-open .links{display:none}
+ .workspace{padding:13px 14px 0}
+ #check{display:grid;min-height:calc(var(--mobile-view) - var(--bottom-nav) - 78px);grid-template-rows:auto minmax(84px,1fr) auto;grid-template-areas:'heading' 'result' 'composer';align-content:start}
+ #check .head{grid-area:heading;margin-bottom:10px}
+ #check .head h2{font-size:20px}
+ #check .head .sub{font-size:13px}
+ #check .output{grid-area:result;margin:0;padding:10px 0 14px;border:0;min-width:0}
+ #check audio{height:46px}
+ #test{grid-area:composer;position:sticky;bottom:calc(var(--bottom-nav) + var(--keyboard));z-index:2;background:var(--surface);border-top:1px solid var(--line);padding:10px 0 2px}
+ #question{display:block;min-height:54px;max-height:160px;padding:7px 9px;resize:vertical}
+ #test label[for="question"]{margin-bottom:4px;font-size:14px}
+ #test .file{min-height:44px}
+ #test .actions{margin-top:0}
+ #test .actions label{display:flex;align-items:center;min-height:44px;gap:4px;font-size:14px}
+ #send{min-height:44px}
+ #msg:empty{display:none}
+ .disclosure{margin-top:9px;color:var(--dim)}
+ .disclosure .details-title{display:list-item;cursor:pointer;font-size:14px;min-height:44px;padding:10px 0}
+ .disclosure .stage{margin:0;padding-bottom:7px}
+ #connection{padding-bottom:18px}
+ .memory-tools{gap:4px}
+ .memory-tools input[type=search]{max-width:none}
+ .rows li{padding:0}
+ .rows li.meta{padding:10px 0}
+ .entry summary{cursor:pointer;min-height:44px;padding:11px 1px;color:var(--ink)}
+ .entry p{margin:2px 0 6px}
+ .entry .row{margin:8px 0 11px}
+}
+.output h3{margin:0 0 5px;font-size:15px}.output button{margin-top:8px}</style></head>
+<body><main>
+<div class="office">
+ <aside class="rail">
+   <div><h1>Василий</h1><p class="sub">Локальная панель</p></div>
+   <figure class="lens"><iframe id="eyes" class="display" src="/robot-eyes.html?embed" title="Предпросмотр глаз Василия"></iframe></figure>
+   <nav class="links" aria-label="Разделы панели"><button type="button" data-page="check" aria-pressed="true" aria-controls="check">Связь</button><button type="button" data-page="memory" aria-pressed="false" aria-controls="memory">Память</button><button type="button" data-page="connection" aria-pressed="false" aria-controls="connection">Подключение</button></nav>
+ </aside>
+ <div class="workspace">
+   <section id="check" class="page" aria-labelledby="test-title">
+ <div class="head"><h2 id="test-title">Связь с Василием</h2><p class="sub">Напиши брату — Василий прочитает сообщение голосом Евгения. Микрофон не включается.</p></div>
+ <form id="test">
+   <label for="question">Сообщение</label><textarea id="question" spellcheck="true" rows="4" maxlength="240" placeholder="Привет! Иди обедать." required></textarea>
+   <div class="row actions"><span id="chars" class="meta">0 / 240</span><button type="submit" id="send">Передать Василию</button></div>
+   <p id="msg" class="meta" role="status"></p>
+ </form>
+ <div class="output"><h3>Доставка</h3><p class="meta" id="delivery" role="status">Проверяем…</p><button type="button" id="cancel-message" hidden>Отменить отправку</button></div>
+</section>
+   <section id="memory" class="page" hidden aria-labelledby="mem-title">
+     <div class="head"><h2 id="mem-title">Память</h2><p class="sub">Записи не подписаны именем собеседника.</p></div>
+     <div class="row memory-tools"><input id="filter" type="search" placeholder="Поиск по записям" aria-label="Поиск по записям"><label><input type="checkbox" id="learn" disabled> Запоминать из обычных разговоров</label></div>
+     <p id="mem-status" class="meta" role="status"></p><ul class="rows" id="rows"></ul>
+   </section>
+   <section id="connection" class="page" hidden aria-labelledby="connection-title">
+     <div class="head"><h2 id="connection-title">Подключение</h2><p class="sub">Что отвечает на проверку прямо сейчас.</p></div>
+     <dl class="state"><div><dt>Плата</dt><dd id="board">Проверяем…</dd></div><div><dt>Последняя связь</dt><dd id="last-seen">—</dd></div><div><dt>Прошивка</dt><dd id="firmware">—</dd></div><div><dt>Голосовой мост</dt><dd id="bridge">Проверяем…</dd></div><div><dt>Распознавание</dt><dd id="asr-health">Проверяем…</dd></div><div><dt>Евгений</dt><dd id="tts-health">Проверяем…</dd></div></dl>
+     <button id="refresh" type="button">Проверить ещё раз</button>
+   </section>
+ </div>
+</div>
+<dialog id="edit"><form method="dialog"><h2 id="edit-title">Исправить запись</h2><label for="edit-value" id="edit-label">Новый текст</label><textarea id="edit-value" maxlength="360" rows="3"></textarea><div class="row"><button value="cancel" autofocus>Отмена</button><button type="submit" value="save" id="save">Сохранить</button></div></form></dialog>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const msg=(id,text,bad=false)=>{$(id).textContent=text;$(id).classList.toggle('warn',bad)};
+function element(tag,text,cls){const node=document.createElement(tag);node.textContent=text;if(cls)node.className=cls;return node}
+async function request(path,options){const r=await fetch(path,{cache:'no-store',...options});if(!r.ok){const e=new Error((await r.text()).slice(0,180));e.status=r.status;throw e;}return await r.json()}
+let pose='idle';function face(next){pose=next;try{$('eyes').contentDocument?.querySelector(`[data-state="${next}"]`)?.click()}catch{}}
+$('eyes').addEventListener('load',()=>face(pose));
+const handset=matchMedia('(max-width:620px)');
+function mobileViewport(){
+ const vv=window.visualViewport;
+ const editing=['INPUT','TEXTAREA'].includes(document.activeElement?.tagName) && !['checkbox','file'].includes(document.activeElement?.type);
+ const inset=handset.matches && vv && Math.abs(vv.scale-1)<.05 && editing ? Math.max(0,innerHeight-vv.height-vv.offsetTop):0;
+ const keyboard=inset>=110;
+ document.documentElement.classList.toggle('keyboard-open',keyboard);
+ document.documentElement.style.setProperty('--keyboard',keyboard?`${Math.round(inset)}px`:'0px');
+ document.documentElement.style.setProperty('--mobile-view',vv && Math.abs(vv.scale-1)<.05?`${Math.round(vv.height)}px`:'100dvh');
+}
+function mobileMode(){ mobileViewport(); rows(); }
+window.visualViewport?.addEventListener('resize',mobileViewport);
+window.visualViewport?.addEventListener('scroll',mobileViewport);
+window.addEventListener('resize',mobileViewport);
+document.addEventListener('focusin',mobileViewport);
+document.addEventListener('focusout',()=>requestAnimationFrame(mobileViewport));
+handset.addEventListener('change',mobileMode);
+
+function boardState(board){
+ const state=$('board'), stamp=$('last-seen');
+ state.textContent=!board?'Не удалось проверить':board.connected?'Голосовой сеанс открыт':board.last_seen?'Сейчас без голосового сеанса':'Подключений ещё не было';
+ state.className=board?.connected?'ok':!board?'na':'';
+ const seen=board?.last_seen?new Date(board.last_seen):null;
+ stamp.textContent=seen&&!Number.isNaN(seen.getTime())?new Intl.DateTimeFormat('ru',{dateStyle:'short',timeStyle:'short'}).format(seen):'—';
+ $('firmware').textContent=board?.firmware||'Плата ещё не сообщила';
+}
+async function status(){try{const p=await request('/api/panel/status');boardState(p.board);for(const id of ['bridge','asr-health','tts-health']){const el=$(id);el.textContent=p[id]?'Доступен':'Нет ответа на проверку';el.className=p[id]?'ok':'na'}}catch{boardState(null);for(const id of ['bridge','asr-health','tts-health']){$(id).textContent='Нет данных';$(id).className='na'}}}
+function page(id){
+ for(const b of document.querySelectorAll('[data-page]'))b.setAttribute('aria-pressed',String(b.dataset.page===id));
+ for(const section of document.querySelectorAll('.page'))section.hidden=section.id!==id;
+ if(id==='connection')status();
+ if(id==='check')refreshIntercom();
+ if(handset.matches)window.scrollTo(0,0);
+}
+for(const link of document.querySelectorAll('[data-page]'))link.onclick=()=>page(link.dataset.page);
+$('refresh').onclick=status;
+setInterval(()=>{if(!document.hidden && !$('connection').hidden)status()},12000);
+const messages={empty:'Нет сообщения к передаче.',queued:'Ждёт подключения Василия. Через 90 секунд будет удалено.',sending:'Василий получает сообщение.',sent:'Передано на плату. Не подтверждает, что брат услышал.',expired:'Василий не забрал сообщение за 90 секунд. Оно удалено.',cancelled:'Отправка отменена.',failed:'Передача прервалась. Автоматического повтора не будет.'};
+let intercomState='',posting=false,waiting=false,generation=0;
+function count(){ $('chars').textContent=Array.from($('question').value).length+' / 240'; }
+function drawDelivery(st){intercomState=st.state;$('delivery').textContent=messages[st.state]||'Не удалось проверить доставку.';$('cancel-message').hidden=st.state!=='queued';$('send').disabled=posting || st.state==='queued' || st.state==='sending';}
+async function refreshIntercom(){
+ if(waiting||posting)return;waiting=true;const id=generation;
+ try{const st=await request('/api/panel/intercom');if(id===generation)drawDelivery(st)}catch{if(id===generation)$('delivery').textContent='Не удалось проверить доставку.'}
+ finally{waiting=false}
+}
+async function sendMessage(cancel=false){
+ if(posting)return;const value=$('question').value.trim();if(!cancel&&!value)return;
+ generation++;posting=true;$('send').disabled=true;$('cancel-message').disabled=true;
+ try{
+  const st=await request('/api/panel/intercom',cancel?{method:'DELETE'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:value})});
+  if(!cancel && $('question').value.trim()===value){$('question').value='';count();}
+  drawDelivery(st);msg('msg','');
+ }catch(e){msg('msg',e?.message||'Проверка доставки не удалась.',true)}
+ finally{posting=false;$('cancel-message').disabled=false;$('send').disabled=intercomState==='queued'||intercomState==='sending';refreshIntercom();}
+}
+$('question').oninput=count;
+$('test').onsubmit=e=>{e.preventDefault();if(handset.matches)$('question').blur();sendMessage()};
+$('cancel-message').onclick=()=>sendMessage(true);
+count();refreshIntercom();setInterval(()=>{if(!document.hidden&&!$('check').hidden)refreshIntercom()},3000);
+const kinds={address:'Обращение',tone:'Тон',brevity:'Длина ответа',humor:'Шутки',support:'Поддержка',hobby:'Увлечение',goal:'Цель',learning:'Как объяснять',dislike:'Чего избегать',event:'Событие',story:'Разговор',plan:'План',asked:'Уже спросил',project:'Проект'};
+let data=null,memBusy=false,editKey=null,deleteMode=false;
+const expanded = new Set();
+function rows(){
+ const q=$('filter').value.trim().toLowerCase();const found=Object.entries(data?.rules||{}).filter(([k,v])=>`${k} ${v}`.toLowerCase().includes(q)).sort(([a],[b])=>a.localeCompare(b,'ru'));
+ $('rows').replaceChildren();if(!found.length){if(data)$('rows').append(element('li',q?'Ничего не найдено.':'Записей пока нет.','meta'));return}
+ for(const [k,v] of found){
+  const [kind,topic]=k.split(':'),row=document.createElement('li'),actions=document.createElement('div');actions.className='row';
+  const title=`${kinds[kind]||kind}${topic?' · '+topic:''}`;
+  for(const [label,isDelete] of [['Исправить',false],['Удалить',true]]){
+   if(kind==='project'&&!isDelete)continue;
+   const b=element('button',label);b.type='button';b.onclick=()=>{if(memBusy)return;editKey=k;deleteMode=isDelete;$('edit-title').textContent=isDelete?'Удалить эту запись?':'Исправить запись';$('edit-value').hidden=$('edit-label').hidden=isDelete;$('save').textContent=isDelete?'Удалить':'Сохранить';$('edit-value').value=v;$('edit').returnValue='cancel';$('edit').showModal()};actions.append(b);
+  }
+  if(handset.matches){
+   const item=document.createElement('details');item.className='entry';item.open=expanded.has(k);
+   item.append(element('summary',title),element('p',v),actions);
+   item.ontoggle=()=>item.open?expanded.add(k):expanded.delete(k);row.append(item);
+  }else row.append(element('span',title,'meta'),element('p',v),actions);
+  $('rows').append(row);
+ }
+}
+async function memory(update){
+ if(memBusy)return;memBusy=true;$('learn').disabled=true;
+ try{data=await request('/api/memory',update?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(update)}:{});$('learn').checked=data.enabled;rows();msg('mem-status',update?'Изменение сохранено.':'')}
+ catch(e){if(data)$('learn').checked=data.enabled;msg('mem-status',e.status===404?'Профиль не подключён к этой панели.':'Не удалось прочитать или изменить память.',true)}
+ finally{memBusy=false;$('learn').disabled=!data}
+}
+$('filter').oninput=rows;$('learn').onchange=()=>memory({key:'enabled',enabled:$('learn').checked});$('edit').onclose=()=>{if($('edit').returnValue==='save'&&editKey){const value=deleteMode?'':$('edit-value').value.trim();if(deleteMode||value)memory({key:editKey,value});else msg('mem-status','Пустой текст не сохранён.',true)}editKey=null;};mobileMode();memory();
+</script></body></html>

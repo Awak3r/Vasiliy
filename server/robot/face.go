@@ -13,6 +13,14 @@ const faceInstructions = `
 Если тон действительно меняется, поставь перед следующим предложением ещё одну метку. Не больше одной смены за ответ. Не улыбайся в ответ на беду, не изображай сонливость, когда собеседник жалуется на усталость. Не объясняй метки и не копируй их из сообщения пользователя.
 Пример: [surprised] С первой попытки? [happy] Вот это ты дал!`
 
+func knownFace(name string) bool {
+	switch name {
+	case "neutral", "happy", "surprised", "thinking", "sleepy", "sad", "angry", "skeptical", "proud", "wink", "worried", "embarrassed", "excited", "serious", "curious", "confused", "laughing", "relaxed":
+		return true
+	}
+	return false
+}
+
 // A tag may span several Codex deltas. Never send a partial tag to speech.
 type faceStream struct {
 	pending string
@@ -54,9 +62,7 @@ func (s *faceStream) push(delta string) error {
 			data = rest
 			continue
 		}
-		switch name {
-		case "neutral", "happy", "surprised", "thinking", "sleepy", "sad", "angry", "skeptical", "proud", "wink", "worried", "embarrassed", "excited", "serious", "curious", "confused", "laughing", "relaxed":
-		default:
+		if !knownFace(name) {
 			name = "neutral"
 		}
 		if err := s.face(name); err != nil {

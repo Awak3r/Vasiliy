@@ -28,7 +28,8 @@ type memory struct {
 	mu   sync.Mutex
 	path string
 	profile
-	epoch uint64
+	epoch    uint64
+	awaiting string // Short answers apply to the very next turn only.
 }
 
 type memoryJob struct {
@@ -56,7 +57,7 @@ func openMemory(path string) (*memory, error) {
 	return m, nil
 }
 
-var topicKey = regexp.MustCompile(`^(hobby|goal|dislike|event|story|plan|asked):[а-яёa-z]{2,32}$`)
+var topicKey = regexp.MustCompile(`^(hobby|goal|dislike|event|story|plan|asked|project):[а-яёa-z]{2,32}$`)
 
 func ruleKey(key string) bool {
 	if topicKey.MatchString(key) {
@@ -116,13 +117,14 @@ func (m *memory) preferences() string {
 	for k, v := range p.Rules {
 		kind, _, _ := strings.Cut(k, ":")
 		switch kind {
-		case "event", "story", "plan", "asked":
+		case "event", "story", "plan", "asked", "project":
 			date := time.Unix(0, p.Updated[k]).In(robotZone).Format("2006-01-02")
 			view[k] = "Записано " + date + ": " + v
 		default:
 			view[k] = v
 		}
 	}
+	p.linkTopics(view)
 	view["local_date"] = time.Now().In(robotZone).Format("2006-01-02")
 	b, _ := json.Marshal(view)
 	return string(b)
@@ -132,6 +134,9 @@ func (m *memory) job(text string) memoryJob {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.Enabled {
+		return memoryJob{}
+	}
+	if listenRequest.MatchString(strings.TrimSpace(text)) {
 		return memoryJob{}
 	}
 	if strings.Contains(text, "?") || strings.HasPrefix(strings.ToLower(text), "о чём мы говорили") || strings.HasPrefix(strings.ToLower(text), "о чем мы говорили") || len(text) > 1200 || strings.ContainsAny(text, "@`{}") || digits.MatchString(text) || strings.Contains(text, "://") {
@@ -144,12 +149,19 @@ func (m *memory) job(text string) memoryJob {
 	// Do not forward temporary requests or sensitive clauses to the extractor.
 	var eligible []string
 	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return r == '.' || r == '!' || r == '?' }) {
+		clause := storyText(part)
+		if projectStart(clause) != "" || projectKey(clause) != "" || m.profile.hasProjectCompletion(clause) || repairPlan.MatchString(clause) || gameResult.MatchString(clause) || bareResult.MatchString(clause) {
+			continue
+		}
 		if safeRule(part) || storyClause(part) {
 			eligible = append(eligible, part)
 		}
 	}
 	text = strings.Join(eligible, ". ")
 	lower = strings.ToLower(text)
+	if strings.Contains(lower, "мне снова нрав") || strings.Contains(lower, "я снова люблю") || strings.Contains(lower, "я снова увлекаюсь") || strings.Contains(lower, "я проиграл") {
+		return memoryJob{text, m.epoch}
+	}
 	for _, hint := range []string{"сегодня я ", "вчера я ", "я сегодня ", "я вчера ", "я собирал", "я сделал", "я строю", "я трениру", "я прочитал", "я рисую", "я разбираюсь", "я работаю над", "я научил", "я сдал", "я выиграл", "я победил", "у меня получилось", "я закончил", "я прошёл", "я прошел", "я начал", "я перестал", "я больше не", "мне больше не", "моя мечта", "мне интерес", "запомни что", "увлекаюсь", "занимаюсь", "я люблю", "я не люблю", "мое хобби", "моё хобби", "хочу научиться", "моя цель", "учусь", "мне проще", "мне легче", "лучше понимаю", "предпочита", "мне нрав", "мне не нрав", "называй", "отвечай", "говори", "совет", "шут", "выслуш", "поддерж", "короче", "подробнее", "без нравоуч"} {
 		if strings.Contains(lower, hint) {
 			return memoryJob{text, m.epoch}
@@ -168,7 +180,10 @@ func (m *memory) edit(key, value string, enabled bool) error {
 	case ruleKey(key) && value == "":
 		delete(next.Rules, key)
 		delete(next.Updated, key)
+	case strings.HasPrefix(key, "project:"):
+		return errors.New("project records are generated locally")
 	case ruleKey(key) && validQuote(key, value):
+		next.reconcile(key)
 		next.Rules[key] = value
 		if topicKey.MatchString(key) {
 			next.Updated[key] = time.Now().UnixNano()
@@ -180,6 +195,7 @@ func (m *memory) edit(key, value string, enabled bool) error {
 		return err
 	}
 	m.epoch++
+	m.awaiting = ""
 	return nil
 }
 
@@ -196,6 +212,18 @@ func (m *memory) learn(job memoryJob, raw string) error {
 	next := cloneProfile(m.profile)
 	changed := false
 	for key, s := range candidates {
+		if strings.HasPrefix(key, "project:") {
+			continue
+		}
+		if opposite := oppositeInterest(key); opposite != "" {
+			// An ambiguous pair or a quote that drops a negation is not a correction.
+			if kind, _ := interestClaim(s); kind != "" && !strings.HasPrefix(key, kind) {
+				continue
+			}
+			if _, both := candidates[opposite]; both || !wholePreference(job.text, s) || next.Rules[opposite] != "" && !mentionsInterest(key, s) {
+				continue
+			}
+		}
 		if ruleKey(key) && validQuote(key, s) && !strings.HasPrefix(key, "plan:") && !strings.HasPrefix(key, "asked:") && strings.Contains(job.text, s) && next.Rules[key] != s {
 			duplicate := false
 			for k, v := range next.Rules {
@@ -207,6 +235,7 @@ func (m *memory) learn(job memoryJob, raw string) error {
 			if duplicate {
 				continue
 			}
+			next.reconcile(key)
 			next.Rules[key] = s
 			if topicKey.MatchString(key) {
 				next.Updated[key] = time.Now().UnixNano()

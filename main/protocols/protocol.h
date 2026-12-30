@@ -61,8 +61,11 @@ public:
 
     virtual bool Start() = 0;
     virtual bool OpenAudioChannel() = 0;
+    virtual bool SupportsIntercom() const { return false; }
+    virtual bool OpenIntercomChannel() { return false; }
     virtual void CloseAudioChannel(bool send_goodbye = true) = 0;
     virtual bool IsAudioChannelOpened() const = 0;
+    virtual bool HasLiveAudioChannel() const { return IsAudioChannelOpened(); }
     virtual bool SendAudio(std::unique_ptr<AudioStreamPacket> packet) = 0;
     // Called in the existing application/network-send context, never a timer callback.
     virtual void ProcessPending() {}

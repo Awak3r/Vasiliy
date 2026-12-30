@@ -19,8 +19,14 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 #define TAG "Application"
+
+static constexpr int64_t kIntercomPollIntervalUs = 6'000'000;
+static constexpr int64_t kIntercomPollBackoffUs = 30'000'000;
+static constexpr int64_t kIntercomTimeoutUs = 60'000'000;
+static constexpr int64_t kIntercomCloseGraceUs = 2'000'000;
 
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
@@ -46,6 +52,19 @@ Application::Application() : notify_player_(audio_service_) {
                                                 .name = "clock_timer",
                                                 .skip_unhandled_events = true};
     esp_timer_create(&clock_timer_args, &clock_timer_handle_);
+    const esp_timer_create_args_t local_timer_args = {
+        .callback = [](void* arg) {
+            auto* app = static_cast<Application*>(arg);
+            xEventGroupSetBits(app->event_group_, MAIN_EVENT_LOCAL_TIMER);
+        },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "local_timer",
+        .skip_unhandled_events = false,
+    };
+    if (esp_timer_create(&local_timer_args, &local_timer_handle_) != ESP_OK) {
+        ESP_LOGW(TAG, "Local timer will use the fallback clock tick");
+    }
 }
 
 Application::~Application() {
@@ -58,10 +77,19 @@ Application::~Application() {
         esp_timer_stop(startup_wake_word_hint_timer_);
         esp_timer_delete(startup_wake_word_hint_timer_);
     }
+    if (local_timer_handle_ != nullptr) {
+        esp_timer_stop(local_timer_handle_);
+        esp_timer_delete(local_timer_handle_);
+    }
     vEventGroupDelete(event_group_);
 }
 
-bool Application::SetDeviceState(DeviceState state) { return state_machine_.TransitionTo(state); }
+bool Application::SetDeviceState(DeviceState state) {
+    if (state == kDeviceStateListening && intercom_id_.load() != 0) return false;
+    const bool changed = state_machine_.TransitionTo(state);
+    if (changed) ++wake_epoch_;
+    return changed;
+}
 
 void Application::Initialize() {
     auto& board = Board::GetInstance();
@@ -202,12 +230,13 @@ void Application::Run() {
         MAIN_EVENT_NETWORK_CONNECTED | MAIN_EVENT_NETWORK_DISCONNECTED | MAIN_EVENT_TOGGLE_CHAT |
         MAIN_EVENT_START_LISTENING | MAIN_EVENT_STOP_LISTENING | MAIN_EVENT_ACTIVATION_DONE |
         MAIN_EVENT_STATE_CHANGED | MAIN_EVENT_PLAYBACK_DRAINED | MAIN_EVENT_STARTUP_HINT_TIMEOUT |
-        MAIN_EVENT_PROTOCOL_PENDING;
+        MAIN_EVENT_PROTOCOL_PENDING | MAIN_EVENT_LOCAL_TIMER | MAIN_EVENT_INTERCOM_HINT;
 
     while (true) {
         auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
 
         if (bits & MAIN_EVENT_ERROR) {
+            if (intercom_id_.load() != 0) FinishIntercom(true);
             if (GetDeviceState() == kDeviceStateNotifying) {
                 StopNotification();
             }
@@ -310,12 +339,83 @@ void Application::Run() {
         if (bits & MAIN_EVENT_STARTUP_HINT_TIMEOUT) {
             HideStartupWakeWordHint();
         }
+        // After queued speech and state changes; also runs on the independent clock tick.
+        PollLocalTimer();
+        if (intercom_id_.load() != 0) {
+            const auto now = esp_timer_get_time();
+            const bool grace_expired = intercom_close_grace_us_ != 0 && now >= intercom_close_grace_us_;
+            if (intercom_receive_.CanFinish(audio_service_.IsPlaybackIdle(), grace_expired)) {
+                FinishIntercom(false);
+            } else if (intercom_deadline_us_ != 0 && now >= intercom_deadline_us_) {
+                ESP_LOGW(TAG, "Intercom transport timed out");
+                DisconnectIntercomTransport();
+            }
+        } else if (bits & MAIN_EVENT_INTERCOM_HINT) {
+            if (intercom_poll_running_) {
+                intercom_hint_pending_ = true;
+            } else if (!wake_pending_.load()) {
+                BeginIntercom();
+            }
+        } else if (bits & MAIN_EVENT_CLOCK_TICK) {
+            PollIntercom();
+        }
         ShowStartupWakeWordHint();
     }
 }
 
+void Application::ReceiveLocalTimer(const cJSON* root, std::string_view wire) {
+    const auto received_at = esp_timer_get_time();
+    auto command = local_timer::ParseCommand(root, wire);
+    if (!command) {
+        ESP_LOGW(TAG, "Ignoring invalid local timer command");
+        return;
+    }
+    Schedule([this, command = std::move(*command), received_at]() {
+        local_timer_.Apply(command, received_at);
+        PublishLocalTimer();
+    });
+}
+
+int Application::LocalTimerRemaining() const {
+    const auto deadline = local_timer_deadline_.load();
+    const auto left = deadline > 0 ? std::max<int64_t>(0, deadline - esp_timer_get_time()) : 0;
+    return static_cast<int>((left + local_timer::kSecondUs - 1) / local_timer::kSecondUs);
+}
+
+void Application::PublishLocalTimer() {
+    using local_timer::Phase;
+    const auto& view = local_timer_.View();
+    local_timer_deadline_.store(view.phase == Phase::Running ? view.until_us :
+                                view.phase == Phase::Off ? 0 : -1);
+    if (local_timer_handle_) {
+        esp_timer_stop(local_timer_handle_);
+        if (view.phase == Phase::Running || view.phase == Phase::Alert) {
+            const auto delay = std::max<int64_t>(1, view.until_us - esp_timer_get_time());
+            esp_timer_start_once(local_timer_handle_, delay);
+        }
+    }
+    Board::GetInstance().GetDisplay()->SetLocalTimer(view);
+}
+
+void Application::PollLocalTimer() {
+    using local_timer::Phase;
+    const auto old_phase = local_timer_.View().phase;
+    if (old_phase == Phase::Off) return;
+    const auto now = esp_timer_get_time();
+    const bool due = old_phase == Phase::Pending ||
+                     (old_phase == Phase::Running && now >= local_timer_.View().until_us);
+    const bool can_alert = due && GetDeviceState() == kDeviceStateIdle &&
+                           audio_service_.IsPlaybackIdle();
+    const bool chime = local_timer_.Poll(now, can_alert);
+    if (old_phase != local_timer_.View().phase) PublishLocalTimer();
+    if (chime) audio_service_.PlaySound(Lang::Sounds::OGG_VIBRATION);
+}
+
 void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
+    network_connected_ = true;
+    ++intercom_network_epoch_;
+    WebsocketProtocol::DropStandby();
     auto state = GetDeviceState();
 
     if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
@@ -342,13 +442,18 @@ void Application::HandleNetworkConnectedEvent() {
 }
 
 void Application::HandleNetworkDisconnectedEvent() {
+    network_connected_ = false;
+    ++intercom_network_epoch_;
+    WebsocketProtocol::DropStandby();
     // Close current conversation when network disconnected
     auto state = GetDeviceState();
     if (state == kDeviceStateNotifying) {
         StopNotification();
     }
-    if (state == kDeviceStateConnecting || state == kDeviceStateListening ||
-        state == kDeviceStateSpeaking) {
+    if (intercom_id_.load() != 0) {
+        DisconnectIntercomTransport();
+    } else if (protocol_ && (state == kDeviceStateConnecting || state == kDeviceStateListening ||
+                            state == kDeviceStateSpeaking)) {
         ESP_LOGI(TAG, "Closing audio channel due to network disconnection");
         protocol_->CloseAudioChannel();
     }
@@ -356,6 +461,95 @@ void Application::HandleNetworkDisconnectedEvent() {
     // Update the status bar immediately to show the network state
     auto display = Board::GetInstance().GetDisplay();
     display->UpdateStatusBar(true);
+}
+
+bool Application::CanReceiveIntercom() const {
+    return network_connected_ && startup_completed_ && intercom_id_.load() == 0 &&
+           GetDeviceState() == kDeviceStateIdle && protocol_ &&
+           !protocol_->HasLiveAudioChannel();
+}
+
+void Application::PollIntercom() {
+    const auto now = esp_timer_get_time();
+    if (wake_pending_.load() || intercom_poll_running_ || now < intercom_next_poll_us_ || !CanReceiveIntercom() ||
+        !audio_service_.IsPlaybackIdle()) return;
+    intercom_next_poll_us_ = now + kIntercomPollIntervalUs;
+    if (!protocol_->SupportsIntercom()) return;
+
+    intercom_poll_running_ = true;
+    intercom_poll_epoch_ = intercom_network_epoch_;
+    if (xTaskCreate([](void* arg) {
+            auto* app = static_cast<Application*>(arg);
+            const auto result = app->GetDeviceState() == kDeviceStateIdle
+                ? WebsocketProtocol::PollIntercomInbox() : intercom::Inbox::Empty;
+            app->Schedule([app, result]() {
+                app->intercom_poll_running_ = false;
+                const bool hint = std::exchange(app->intercom_hint_pending_, false);
+                if (app->intercom_poll_epoch_ != app->intercom_network_epoch_) return;
+                const bool normal = result == intercom::Inbox::Ready || result == intercom::Inbox::Empty;
+                app->intercom_next_poll_us_ = esp_timer_get_time() +
+                    (normal ? kIntercomPollIntervalUs : kIntercomPollBackoffUs);
+                if ((result == intercom::Inbox::Ready || (normal && hint)) && !app->wake_pending_.load()) app->BeginIntercom();
+                if (result == intercom::Inbox::Unauthorized) ESP_LOGW(TAG, "Intercom inbox authorization failed");
+            });
+            vTaskDelete(nullptr);
+        }, "inbox", 6144, this, 2, nullptr) != pdPASS) {
+        intercom_poll_running_ = false;
+    }
+}
+
+void Application::BeginIntercom() {
+    // Let a local chime that's become due during the GET go first.
+    PollLocalTimer();
+    if (!CanReceiveIntercom() || !audio_service_.IsPlaybackIdle()) return;
+    if (!SetDeviceState(kDeviceStateConnecting)) return;
+    if (++intercom_sequence_ == 0) ++intercom_sequence_;
+    intercom_id_.store(intercom_sequence_);
+    intercom_receive_.Begin();
+    intercom_deadline_us_ = esp_timer_get_time() + kIntercomTimeoutUs;
+    intercom_close_grace_us_ = 0;
+
+    // No listen command, uplink Opus, voice processor, or wake-word trigger on
+    // this channel. Reset before requesting audio so we don't discard early Opus.
+    audio_service_.EnableVoiceProcessing(false);
+    audio_service_.EnableWakeWordDetection(false);
+    audio_service_.ResetDecoder();
+    Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+    if (!protocol_->OpenIntercomChannel()) {
+        ESP_LOGW(TAG, "Intercom handoff failed");
+        FinishIntercom(true);
+    }
+}
+
+void Application::DisconnectIntercomTransport() {
+    const auto id = intercom_id_.load();
+    intercom_deadline_us_ = 0;
+    if (protocol_) protocol_->CloseAudioChannel();
+    // Close joins the receive task. Its pending TTS stop must be handled before
+    // we classify this disconnect, and accepted Opus must still drain.
+    Schedule([this, id]() {
+        if (intercom_id_.load() == id) intercom_receive_.Disconnect();
+    });
+}
+
+void Application::FinishIntercom(bool cancel) {
+    if (intercom_id_.load() == 0) return;
+    // Keep the ID set until the transport joins its receive task. Any queued
+    // close/TTS callbacks from that session then fail the generation check.
+    if (protocol_) protocol_->CloseAudioChannel();
+    intercom_id_.store(0);
+    if (cancel) {
+        audio_service_.ResetDecoder();
+    } else if (intercom_receive_.Complete()) {
+        ESP_LOGI(TAG, "Intercom TTS stopped and playback drained");
+    } else if (intercom_receive_.HadSpeech()) {
+        ESP_LOGW(TAG, "Intercom closed without TTS completion");
+    }
+    intercom_next_poll_us_ = esp_timer_get_time() + kIntercomPollIntervalUs;
+    Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+    if (GetDeviceState() == kDeviceStateConnecting || GetDeviceState() == kDeviceStateSpeaking) {
+        SetDeviceState(kDeviceStateIdle);
+    }
 }
 
 void Application::HandleActivationDoneEvent() {
@@ -591,7 +785,7 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-        if (GetDeviceState() == kDeviceStateSpeaking) {
+        if (intercom_id_.load() != 0 || GetDeviceState() == kDeviceStateSpeaking) {
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });
@@ -607,8 +801,18 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnAudioChannelClosed([this, &board]() {
+        if (const auto id = intercom_id_.load(); id != 0) {
+            Schedule([this, id]() {
+                if (intercom_id_.load() == id) {
+                    intercom_deadline_us_ = 0;
+                    intercom_receive_.Disconnect();
+                }
+            });
+            return;
+        }
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         Schedule([this]() {
+            if (intercom_id_.load() != 0) return;
             auto display = Board::GetInstance().GetDisplay();
             display->SetChatMessage("system", "");
             SetDeviceState(kDeviceStateIdle);
@@ -660,13 +864,24 @@ void Application::InitializeProtocol() {
             if (!cJSON_IsString(state)) {
                 return;
             }
+            const auto intercom_id = intercom_id_.load();
             if (strcmp(state->valuestring, "start") == 0) {
-                Schedule([this]() {
+                Schedule([this, intercom_id]() {
+                    if (intercom_id_.load() != intercom_id) return;
+                    if (intercom_id != 0 && !intercom_receive_.Start()) return;
                     aborted_ = false;
                     SetDeviceState(kDeviceStateSpeaking);
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
-                Schedule([this]() {
+                Schedule([this, intercom_id]() {
+                    if (intercom_id_.load() != intercom_id) return;
+                    if (intercom_id != 0) {
+                        intercom_receive_.Stop();
+                        if (intercom_receive_.Complete() && intercom_close_grace_us_ == 0) {
+                            intercom_close_grace_us_ = esp_timer_get_time() + kIntercomCloseGraceUs;
+                        }
+                        return;
+                    }
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
@@ -683,9 +898,10 @@ void Application::InitializeProtocol() {
                     if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
                         glyphs.clear();
                     }
-                    ESP_LOGI(TAG, "<< %s", text->valuestring);
-                    Schedule([display, message = std::string(text->valuestring),
+                    if (intercom_id == 0) ESP_LOGI(TAG, "<< %s", text->valuestring);
+                    Schedule([this, display, intercom_id, message = std::string(text->valuestring),
                               glyphs = std::move(glyphs), bpp]() {
+                        if (intercom_id_.load() != intercom_id) return;
                         display->AddTextGlyphs(glyphs, bpp);
                         display->SetChatMessage("assistant", message.c_str());
                     });
@@ -709,7 +925,9 @@ void Application::InitializeProtocol() {
         } else if (strcmp(type->valuestring, "llm") == 0) {
             auto emotion = cJSON_GetObjectItem(root, "emotion");
             if (cJSON_IsString(emotion)) {
-                Schedule([display, emotion_str = std::string(emotion->valuestring)]() {
+                const auto intercom_id = intercom_id_.load();
+                Schedule([this, display, intercom_id, emotion_str = std::string(emotion->valuestring)]() {
+                    if (intercom_id_.load() != intercom_id) return;
                     display->SetEmotion(emotion_str.c_str());
                 });
             }
@@ -816,6 +1034,7 @@ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT
 void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
 
 void Application::HandleToggleChatEvent() {
+    if (intercom_id_.load() != 0) FinishIntercom(true);
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -880,6 +1099,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
 }
 
 void Application::HandleStartListeningEvent() {
+    if (intercom_id_.load() != 0) FinishIntercom(true);
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -933,7 +1153,7 @@ void Application::HandleStopListeningEvent() {
 }
 
 void Application::HandleWakeWordDetectedEvent() {
-    if (!protocol_) {
+    if (!protocol_ || intercom_id_.load() != 0) {
         return;
     }
 
@@ -1083,6 +1303,7 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateSpeaking:
             display->SetStatus(Lang::Strings::SPEAKING);
+            if (intercom_id_.load() != 0) break;  // Already reset before intercom receive.
 
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);
@@ -1177,7 +1398,7 @@ void Application::HideStartupWakeWordHint() {
 void Application::StartListeningAudio() {
     // Runs in the main loop, either directly from HandleStateChangedEvent or
     // deferred via MAIN_EVENT_PLAYBACK_DRAINED once the playback queue drains.
-    if (GetDeviceState() != kDeviceStateListening) {
+    if (GetDeviceState() != kDeviceStateListening || intercom_id_.load() != 0) {
         return;
     }
 
@@ -1297,6 +1518,7 @@ ListeningMode Application::GetDefaultListeningMode() const {
 
 void Application::Reboot() {
     ESP_LOGI(TAG, "Rebooting...");
+    if (intercom_id_.load() != 0) FinishIntercom(true);
     if (GetDeviceState() == kDeviceStateNotifying) {
         StopNotification();
     }
@@ -1315,6 +1537,7 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
 
+    if (intercom_id_.load() != 0) FinishIntercom(true);
     std::string upgrade_url = url;
     std::string version_info = version.empty() ? "(Manual upgrade)" : version;
 
@@ -1412,7 +1635,7 @@ bool Application::CanEnterSleepMode() {
         return false;
     }
 
-    if (!audio_service_.IsIdle()) {
+    if (local_timer_deadline_.load() != 0 || !audio_service_.IsIdle()) {
         return false;
     }
 
@@ -1467,6 +1690,9 @@ void Application::PlaySound(const std::string_view& sound) { audio_service_.Play
 
 void Application::ResetProtocol() {
     Schedule([this]() {
+        ++intercom_network_epoch_;
+        WebsocketProtocol::DropStandby();
+        if (intercom_id_.load() != 0) FinishIntercom(true);
         if (GetDeviceState() == kDeviceStateNotifying) {
             StopNotification();
         }

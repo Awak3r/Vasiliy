@@ -1,0 +1,4 @@
+#!/data/data/com.termux/files/usr/bin/sh
+umask 077
+sleep 3
+exec ssh -N -T -i "$HOME/.ssh/vasiliy-link" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 127.0.0.1:18792:127.0.0.1:8792 phone-tunnel@92.5.236.71

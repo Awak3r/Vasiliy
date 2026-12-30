@@ -3,9 +3,11 @@
 #include "display/lcd_display.h"
 #include "device_state.h"
 #include "idle_eyes.h"
+#include "local_timer.h"
 #include "winter_skin.h"
 
 #include <array>
+#include <mutex>
 
 class RobotFaceDisplay final : public SpiLcdDisplay {
 public:
@@ -13,6 +15,8 @@ public:
     ~RobotFaceDisplay() override;
     void SetupUI() override;
     bool SetEmotion(const char* emotion) override;
+    bool SupportsLocalTimer() const override { return true; }
+    void SetLocalTimer(const local_timer::Snapshot& snapshot) override;
     void SetStatus(const char* status) override;
     void SetTheme(Theme* theme) override;
     void SetChatMessage(const char* role, const char* content) override;
@@ -21,7 +25,8 @@ private:
 
     void Render();
     void UpdateScene(DeviceState state);
-    void DrawEyes(uint32_t age, bool boot, bool connecting);
+    void DrawEyes(uint32_t age, bool boot, bool connecting, float extra_lift);
+    void DrawTimer(uint32_t tick, int64_t now, bool done, float lift);
     void DrawEye(size_t index, int height, int bend, int slope, int lid, int sub_x, int sub_y);
 
     static constexpr int kEyeWidth = 72;
@@ -48,6 +53,16 @@ private:
     uint32_t winter_frame_ = UINT32_MAX;
     lv_obj_t* label_ = nullptr;
     lv_obj_t* bar_ = nullptr;
+    lv_obj_t* timer_readout_ = nullptr;
+    lv_obj_t* timer_caption_ = nullptr;
+    lv_obj_t* timer_bar_ = nullptr;
+    std::mutex timer_snapshot_mutex_;
+    std::optional<local_timer::Snapshot> pending_timer_snapshot_;
+    local_timer::Snapshot timer_snapshot_;
+    int displayed_seconds_ = -1;
+    uint32_t timer_lift_since_ = 0;
+    float timer_lift_from_ = 0;
+    bool timer_scene_ = false;
     lv_timer_t* timer_ = nullptr;
     DeviceState state_ = kDeviceStateUnknown;
     eye_motion::IdleEyes idle_;

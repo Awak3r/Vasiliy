@@ -37,6 +37,7 @@ set(SOURCES "audio/audio_codec.cc"
             "mcp_tools.cc"
             "system_info.cc"
             "application.cc"
+            "local_timer.cc"
             "ota.cc"
             "boards/common/portal_settings.cc"
             "settings.cc"
@@ -174,6 +175,7 @@ elseif(CONFIG_BOARD_TYPE_LICHUANG_DEV_S3)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_128)
 elseif(CONFIG_BOARD_TYPE_QUANDONG_S3_DEV_2_8_LCD)
     set(BOARD_DIR "quandong/esp32-s3-spi-2.8")
+    list(APPEND SOURCES "wake_request.cc")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
     set(BUILTIN_ICON_FONT font_material_symbols_20_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_128)

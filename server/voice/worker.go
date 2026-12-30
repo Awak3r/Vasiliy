@@ -49,17 +49,22 @@ func speechFrame(pcm []int16, reset bool) (bool, error) {
 
 func vadFallback() { log.Print("Silero unavailable; energy fallback for this turn") }
 
-func synthPCM(ctx context.Context, text string) ([]byte, error) {
+// The flag distinguishes the selected worker voice from the emergency CLI.
+func synthPCM(ctx context.Context, text string) ([]byte, bool, error) {
 	if os.Getenv("VOICE_WORKER") == "1" {
 		deadline, cancel := context.WithTimeout(ctx, 10*time.Second)
 		b, err := worker(deadline, "speak", []byte(text), 25*22050*2)
 		cancel()
 		if err == nil && len(b)%2 == 0 {
-			return b, nil
+			return b, true, nil
 		}
-		log.Print("warm Piper unavailable; CLI fallback")
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		log.Print("speech worker unavailable; CLI fallback")
 	}
-	return coldPiper(ctx, text)
+	pcm, err := coldPiper(ctx, text)
+	return pcm, false, err
 }
 
 // One explicit, time-limited microphone check in private tmpfs; no normal recording.

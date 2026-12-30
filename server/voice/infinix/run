@@ -1,0 +1,32 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -eu
+umask 077
+v=$HOME/projects/vasiliy
+b=$HOME/projects/.inf-voice-bench
+app=$v/current
+role=${PWD##*/}
+log=$v/log/$role.log
+if [[ -f $log && $(stat -c %s "$log") -gt 1048576 ]]; then mv -f "$log" "$log.1"; fi
+exec >>"$log" 2>&1
+cd "$v"
+d=$b/data/data/com.termux/files/usr
+f=$b/ff/data/data/com.termux/files/usr
+export PATH=$v/bin:$f/bin:$d/bin:$PREFIX/bin:/system/bin LD_LIBRARY_PATH=$f/lib:$d/lib:$PREFIX/lib SSL_CERT_FILE=$PREFIX/etc/tls/cert.pem
+export GOMAXPROCS=2 TMPDIR=$PREFIX/tmp
+case "$role" in
+ vasiliy-models)
+  cd "$b"
+  export OMP_WAIT_POLICY=PASSIVE MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=8388608 MALLOC_TRIM_THRESHOLD_=33554432
+  export PROOT_LOADER=$d/libexec/proot/loader PROOT_TMP_DIR=$b
+  exec taskset -c 6,7 proot -0 "$PREFIX/bin/bash" run "$app/infinix/workers.py" ;;
+ vasiliy-robot)
+  export ROBOT_TOKEN="$(<settings/robot)" CODEX_HOME=$v/codex
+  exec "$app/robot" -model gpt-6-luna -warm-codex -resident-codex -memory "$v/state/profile.json" -personality "$v/bin/personality.md" ;;
+ vasiliy-voice)
+  export ROBOT_TOKEN="$(<settings/robot)" DEVICE_TOKEN="$(<settings/device)"
+  export VOICE_STREAM=1 VOICE_WORKER=1 VOICE_ASR=gigaam VOICE_CACHE=0
+  export VOICE_ADAPTIVE_END=1 VOICE_EARLY_PREVIEW=1 VOICE_COMPLETE_END=1 VOICE_EXPLICIT_END=1
+  if [[ -f $v/panel/ota-window.env ]]; then source "$v/panel/ota-window.env"; fi
+  exec "$app/voice" -device "$(<settings/id)" -endpoint wss://vasiliy-awak3r.fxtun.ru/voice/ws ;;
+ *) exit 2 ;;
+esac

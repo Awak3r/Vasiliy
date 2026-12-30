@@ -156,7 +156,13 @@ func encodeAudio(pcm []int16, send func([]byte) error) error {
 	return nil
 }
 
-type capture struct{ frames, voiced, quiet int }
+type capture struct {
+	frames, voiced, quiet int
+	leadingQuiet          int
+	previewVoiced         int
+	fastRetryUsed         bool
+	resumed               bool
+}
 
 func (c *capture) add(pcm []int16, auto bool) bool {
 	var energy int64
@@ -169,6 +175,12 @@ func (c *capture) add(pcm []int16, auto bool) bool {
 func (c *capture) detect(n int, auto, active bool) bool {
 	c.frames += n
 	if active {
+		if c.voiced == 0 {
+			c.leadingQuiet = c.frames - n
+		}
+		if c.voiced > 0 && c.quiet >= 180*16 {
+			c.resumed = true
+		}
 		c.voiced += n
 		c.quiet = 0
 	} else {

@@ -1,0 +1,15 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -eu
+umask 077
+cd "$HOME/projects/vasiliy"
+cd fx
+u="$HOME/projects/.inf-voice-bench/data/data/com.termux/files/usr"
+# Re-resolve the VPN's virtual addresses on every reconnect. No cleartext fallback.
+sleep 4
+python -c 'import pathlib,socket
+h="tunnel.fxtun.dev"
+pathlib.Path("hosts").write_text("127.0.0.1 localhost\n"+socket.gethostbyname(h)+" "+h+"\n")'
+export PATH="$u/bin:$PATH" LD_LIBRARY_PATH="$u/lib:$PREFIX/lib" PROOT_LOADER="$u/libexec/proot/loader"
+export HOME="$PWD" PROOT_TMP_DIR="$PWD" SSL_CERT_DIR=/system/etc/security/cacerts
+export FXTUNNEL_TOKEN="$(<token)"
+exec proot -b "$PWD/hosts:/system/etc/hosts" ./fxarm http 18796 --domain vasiliy-awak3r --no-inspect --log-level warn

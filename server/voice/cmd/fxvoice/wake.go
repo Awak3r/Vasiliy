@@ -31,6 +31,12 @@ func wakeCipher(scope, secret string) cipher.AEAD {
 	}
 	return a
 }
+
+const wakePCMMax = 2 * 16000 * 2 // Two seconds of 16 kHz PCM16LE.
+const wakeTailBytes = 160 * 32   // 160 ms of silence, no extra captured audio.
+
+var wakeTail [wakeTailBytes]byte
+
 func wakeGate(secret, endpoint string, next http.Handler) http.Handler {
 	in, out := wakeCipher("vasiliy-wake-in-v1:", secret), wakeCipher("vasiliy-wake-out-v1:", secret)
 	slot := make(chan struct{}, 1)
@@ -47,7 +53,7 @@ func wakeGate(secret, endpoint string, next http.Handler) http.Handler {
 			return
 		}
 		entered := time.Now()
-		const maxPacket = 64000 + 36
+		const maxPacket = wakePCMMax + 36
 		if r.ContentLength > maxPacket {
 			w.WriteHeader(413)
 			return
@@ -95,11 +101,16 @@ func wakeGate(secret, endpoint string, next http.Handler) http.Handler {
 		seen[nonce] = now.Add(45 * time.Second)
 		ctx, cancel := context.WithTimeout(r.Context(), 1800*time.Millisecond)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(pcm))
+		// End padding helped some short cut words on the public-fixture
+		// replay without making a second ASR request or relaxing Name.
+		pad := min(wakeTailBytes, wakePCMMax-len(pcm))
+		body := io.MultiReader(bytes.NewReader(pcm), bytes.NewReader(wakeTail[:pad]))
+		req, err := http.NewRequestWithContext(ctx, "POST", endpoint, body)
 		if err != nil {
 			w.WriteHeader(500)
 			return
 		}
+		req.ContentLength = int64(len(pcm) + pad)
 		asrStarted := time.Now()
 		resp, err := client.Do(req)
 		if err != nil {

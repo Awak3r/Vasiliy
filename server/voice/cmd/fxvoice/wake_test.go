@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,12 +17,24 @@ import (
 func TestSealedWake(t *testing.T) {
 	secret := "test-only-not-device-credentials-123456"
 	calls := 0
+	pcm := bytes.Repeat([]byte{0x36, 0x12}, 8000)
+	longPCM := bytes.Repeat([]byte{0x78, 0x56}, 30720)
 	asr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if r.URL.Path != "/transcribe" || r.ContentLength != 16000 {
-			t.Error("unexpected ASR input")
+		original, paddedSize := pcm, 21120
+		if calls == 2 {
+			original, paddedSize = longPCM, 64000
 		}
-		fmt.Fprint(w, `{"text":"Вася"}`)
+		body, err := io.ReadAll(r.Body)
+		want := append(bytes.Clone(original), make([]byte, paddedSize-len(original))...)
+		if r.URL.Path != "/transcribe" || r.ContentLength != int64(paddedSize) || err != nil || !bytes.Equal(body, want) {
+			t.Errorf("unexpected ASR PCM: HTTP length %d, read length %d, error %v", r.ContentLength, len(body), err)
+		}
+		if calls == 1 {
+			fmt.Fprint(w, `{"text":"Вася"}`)
+		} else {
+			fmt.Fprint(w, `{"text":"Вася поставил таймер"}`)
+		}
 	}))
 	defer asr.Close()
 	h := wakeGate(secret, asr.URL+"/transcribe", http.NotFoundHandler())
@@ -31,10 +44,11 @@ func TestSealedWake(t *testing.T) {
 		a, _ := cipher.NewGCM(b)
 		return a
 	}
-	seal := func(delta int64) []byte {
+	seal := func(delta int64, source []byte) []byte {
 		hdr := make([]byte, 20)
+		hdr[0] = source[0]
 		binary.LittleEndian.PutUint64(hdr[12:], uint64(time.Now().Unix()+delta))
-		return makeAE("vasiliy-wake-in-v1:").Seal(hdr, hdr[:12], make([]byte, 16000), hdr)
+		return makeAE("vasiliy-wake-in-v1:").Seal(hdr, hdr[:12], source, hdr)
 	}
 	send := func(body []byte, want int) []byte {
 		r := httptest.NewRequest("POST", "/voice/wake", bytes.NewReader(body))
@@ -56,14 +70,14 @@ func TestSealedWake(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	send([]byte("Вася"), 400)
-	send(seal(-300), 401)
-	bad := seal(0)
+	send(seal(-300, pcm), 401)
+	bad := seal(0, pcm)
 	bad[121] ^= 1
 	send(bad, 401)
 	if calls != 0 {
 		t.Fatal("unauthenticated audio reached ASR")
 	}
-	request := seal(0)
+	request := seal(0, pcm)
 	reply := send(request, 200)
 	send(request, 401)
 	if calls != 1 || len(reply) != 29 {
@@ -73,6 +87,15 @@ func TestSealedWake(t *testing.T) {
 	v, e := a.Open(nil, reply[:12], reply[12:], request[:20])
 	if e != nil || !bytes.Equal(v, []byte{1}) {
 		t.Fatal(e)
+	}
+	longRequest := seal(0, longPCM)
+	longReply := send(longRequest, 200)
+	v, e = a.Open(nil, longReply[:12], longReply[12:], longRequest[:20])
+	if e != nil || !bytes.Equal(v, []byte{0}) {
+		t.Fatalf("mention led to an activation: %v", e)
+	}
+	if calls != 2 {
+		t.Fatalf("expected one ASR call per accepted request, got %d", calls)
 	}
 	request[0] ^= 1
 	if _, e = a.Open(nil, reply[:12], reply[12:], request[:20]); e == nil {

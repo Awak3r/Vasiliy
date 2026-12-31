@@ -18,7 +18,7 @@ class EntryPointTests(unittest.TestCase):
     def test_usage_lists_only_scoped_operations(self):
         p = subprocess.run(["python3", str(SCRIPTS / "vasiliy-deploy.py"), "--help"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("{build,check,plan,publish,backend-plan,backend}", p.stdout)
+        self.assertIn("{build,check,plan,publish,status,backend-plan,backend}", p.stdout)
 
     def test_legacy_publish_fails_before_esp_idf_or_arguments(self):
         p = subprocess.run(["bash", str(SCRIPTS / "vasiliy-ota.sh"), "publish"], capture_output=True, text=True)

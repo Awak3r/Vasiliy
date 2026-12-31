@@ -106,3 +106,20 @@ class BackendTests(unittest.TestCase):
     else:
      with self.assertRaises(w.Refuse): run()
      self.assertEqual(site.calls,[])
+
+
+ def test_status_distinguishes_stale_board_and_unavailable_gate(self):
+  with tempfile.TemporaryDirectory() as d:
+   site=Site(Path(d)); t=w.now().replace(microsecond=0)
+   site.status=lambda role, key: ({'firmware':'2.6.32','connected':False,'last_seen':w.utc(t-w.dt.timedelta(minutes=3))} if role=='board' else {'state':'empty'})
+   site.ota_status=lambda: {'phase':'inactive','voice_active':False,'intercom_state':'empty','trigger_attempts':0,'trigger_acks':0}
+   def probe(url, **kw):
+    if url.startswith(w.GATE): raise w.Refuse('gate unavailable')
+    return b'ok\n' if url.endswith('/healthz') else b''
+   site.probe=probe
+   result=w.maintenance_snapshot(site)
+   self.assertEqual(result['board']['state'],'stale')
+   self.assertEqual(result['checks'],{'bridge':True,'gate':False,'public_voice':True})
+   self.assertEqual(result['ota']['phase'],'inactive')
+   self.assertEqual(result['binaries'],{r:w.sha(x) for r,x in site.old.items()})
+   self.assertEqual(site.calls,[])

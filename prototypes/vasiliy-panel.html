@@ -50,7 +50,7 @@ button:hover:not(:disabled){background:var(--tone)}#send{background:var(--primar
    <section id="connection" class="page" hidden aria-labelledby="connection-title">
      <div class="head"><h2 id="connection-title">Подключение</h2></div>
      <dl class="state"><div><dt>Плата</dt><dd id="board">Проверяем…</dd></div><div><dt>Последняя связь</dt><dd id="last-seen">—</dd></div><div><dt>Прошивка</dt><dd id="firmware">—</dd></div><div><dt>Голосовой мост</dt><dd id="bridge">Проверяем…</dd></div><div><dt>Распознавание</dt><dd id="asr-health">Проверяем…</dd></div><div><dt>Синтез речи</dt><dd id="tts-health">Проверяем…</dd></div></dl>
-     <button id="refresh" type="button">Проверить ещё раз</button>
+     <button id="refresh" type="button">Обновить</button>
    </section>
  </div>
 </div>
@@ -63,15 +63,34 @@ const msg=(id,text,bad=false)=>{$(id).textContent=text;$(id).classList.toggle('w
 async function request(path,options){const r=await fetch(path,{cache:'no-store',...options});if(!r.ok){const e=new Error((await r.text()).slice(0,180));e.status=r.status;throw e;}return await r.json()}
 const handset=matchMedia('(max-width:620px)');
 
+const boardDate=new Intl.DateTimeFormat('ru',{dateStyle:'short',timeStyle:'short'});
 function boardState(board){
  const state=$('board'), stamp=$('last-seen');
- state.textContent=!board?'Не удалось проверить':board.connected?'Голосовой сеанс открыт':board.last_seen?'Сейчас без голосового сеанса':'Подключений ещё не было';
- state.className=board?.connected?'ok':!board?'na':'';
- const seen=board?.last_seen?new Date(board.last_seen):null;
- stamp.textContent=seen&&!Number.isNaN(seen.getTime())?new Intl.DateTimeFormat('ru',{dateStyle:'short',timeStyle:'short'}).format(seen):'—';
- $('firmware').textContent=board?.firmware||'Плата ещё не сообщила';
+ const seen=board?.last_seen ? Date.parse(board.last_seen) : NaN;
+ const age=Date.now()-seen;
+ if(!board){state.textContent='Нет данных о плате';state.className='na'}
+ else if(board.connected===true){state.textContent='Голосовой сеанс';state.className='ok'}
+ else if(!Number.isFinite(seen)){state.textContent='Связь ещё не зарегистрирована';state.className=''}
+ else if(age>=-5000&&age<=60000){state.textContent='На связи · ожидание';state.className='ok'}
+ else if(age>60000){state.textContent='Давно не было связи';state.className='na'}
+ else{state.textContent='Нет данных о плате';state.className='na'}
+ stamp.textContent=Number.isFinite(seen)?boardDate.format(seen):'—';
+ $('firmware').textContent=board?.firmware||'—';
 }
-async function status(){try{const p=await request('/api/panel/status');boardState(p.board);for(const id of ['bridge','asr-health','tts-health']){const el=$(id);el.textContent=p[id]?'Доступен':'Нет ответа на проверку';el.className=p[id]?'ok':'na'}}catch{boardState(null);for(const id of ['bridge','asr-health','tts-health']){$(id).textContent='Нет данных';$(id).className='na'}}}
+let checkingConnection=false;
+async function status(){
+ if(checkingConnection)return;
+ checkingConnection=true;
+ $('refresh').disabled=true;
+ let snapshot;
+ try{snapshot=await request('/api/panel/status')}catch{}finally{checkingConnection=false;$('refresh').disabled=false}
+ boardState(snapshot?.board);
+ for(const id of ['bridge','asr-health','tts-health']){
+  const el=$(id), value=snapshot?.[id];
+  el.textContent=value===true?'Доступен':value===false?'Нет ответа':'Нет данных';
+  el.className=value===true?'ok':'na';
+ }
+}
 function page(id){
  for(const b of document.querySelectorAll('[data-page]'))b.setAttribute('aria-pressed',String(b.dataset.page===id));
  for(const section of document.querySelectorAll('.page'))section.hidden=section.id!==id;

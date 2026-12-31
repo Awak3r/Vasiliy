@@ -45,6 +45,7 @@ def main():
                              help="operator has ensured no one will start a session during arming")
             cmd.add_argument("--manual-reboot", action="store_true",
                              help="required on 2.6.30: operator must physically reboot after ready, before cutoff")
+    sub.add_parser("status", help="read board, OTA, service and executable status; no writes")
     check_backend = sub.add_parser("backend-plan", help="read running Infinix voice and gate digests, no uploads or writes")
     check_backend.add_argument("--gate-only", action="store_true", help="plan a gate-only switch without touching a completed OTA in the bridge")
     backend = sub.add_parser("backend", help="switch only changed Android binaries, using pins for both; never arms OTA")
@@ -56,6 +57,8 @@ def main():
     backend.add_argument("--approve-gate-sha256", required=True, type=hex64)
     backend.add_argument("--confirm-quiet", required=True, action="store_true")
     args = p.parse_args()
+    if args.mode == "status":
+        return send_worker(["status"], timeout=60)
     if args.mode == "backend-plan":
         return send_worker(["backend-plan", *(["--gate-only"] if args.gate_only else [])], timeout=90)
     if args.mode == "backend":

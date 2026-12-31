@@ -694,6 +694,46 @@ def deploy_backend(site, current_pins, candidate_pins, blobs):
                 stage.unlink(missing_ok=True)
 
 
+def maintenance_snapshot(site):
+    """Independent, read-only probes; a broken hop must not hide other results."""
+    def available(fn):
+        try:
+            return fn()
+        except (Refuse, OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def board_status():
+        raw = site.status("board", "telemetry")
+        firmware = raw.get("firmware")
+        firmware = firmware if isinstance(firmware, str) and re.fullmatch(VERSION, firmware) else None
+        last_seen = raw.get("last_seen")
+        seen = dt.datetime.fromisoformat(last_seen.replace("Z", "+00:00")) if isinstance(last_seen, str) else None
+        age = (now() - seen).total_seconds() if seen and seen.tzinfo else None
+        state = ("voice_session" if raw.get("connected") is True else
+                 "unknown" if raw.get("connected") is not False else
+                 "never_seen" if age is None else "unknown" if age < -5 else
+                 "standby" if age <= 60 else "stale")
+        return {"firmware": firmware, "last_seen": utc(seen) if seen and seen.tzinfo else None, "state": state}
+
+    roles = (*BACKEND_ROLES, "vasiliy-fx-link", "vasiliy-robot", "vasiliy-models", "vasiliy-panel")
+    pids = {r: available(lambda r=r: site.pid(r)) for r in roles}
+    paths = (site.root / "current/voice", site.root / "fx/fxvoice")
+    pins = {r: available(lambda r=r, p=p: sha(site.binary(pids[r], p))) if pids[r] else None
+            for r, p in zip(BACKEND_ROLES, paths)}
+    ota = available(site.ota_status)
+    board = available(board_status)
+    return {
+        "board": board, "services": pids, "binaries": pins,
+        "ota": {k: ota.get(k) for k in ("phase", "voice_active", "intercom_state", "trigger_attempts", "trigger_acks")} if ota is not None else None,
+        "ota_window_file": os.path.lexists(site.window),
+        "checks": {
+            "bridge": available(lambda: site.probe(LOCAL + "/voice/healthz")) == b"ok\n",
+            "gate": available(lambda: site.probe(GATE + "/voice/ws", expected=401)) is not None,
+            "public_voice": available(lambda: site.probe(PUBLIC + "/voice/ws", expected=401)) is not None,
+        },
+    }
+
+
 def backend_remote(args):
     if args in (["backend-plan"], ["backend-plan", "--gate-only"]):
         _, _, _, pins = backend_preflight(Site(), gate_only=len(args) == 2)
@@ -712,6 +752,8 @@ def backend_remote(args):
 
 
 def remote_main():
+    if sys.argv[1:] == ["status"]:
+        return say(json.dumps(maintenance_snapshot(Site()), indent=2))
     if sys.argv[1:2] in (["backend-plan"], ["backend-apply"]):
         return backend_remote(sys.argv[1:])
     if len(sys.argv) != 10 or sys.argv[1] not in ("plan", "publish"):

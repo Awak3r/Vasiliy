@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-var rememberRequest = regexp.MustCompile(`(?i)^(?:(?:вася|василий|вась|васька|васёк|васек)[, ]+)?(?:запомни|сохрани в памяти)(?:[, :]+(?:что[, :]+)?(.*))?$`)
+var rememberRequest = regexp.MustCompile(`(?i)^(?:(?:вася|василий|вась|васька|васёк|васек)[, ]+)?(?:запомни|сохрани в памяти|запиши в память)(?:[, :]+(?:что[, :]+)?(.*))?$`)
 
 // Explicit commands never rely on a generated promise of persistence. Only
 // small, first-person preferences are saved here; ordinary dialogue still

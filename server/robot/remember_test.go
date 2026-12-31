@@ -15,6 +15,7 @@ func TestRememberExplicitViaTurn(t *testing.T) {
 		return nil
 	}, memoryRuntime{store: m})
 	for _, tc := range []struct{ text, key, want string }{
+		{"запиши в память что я люблю грибы", "hobby:грибы", "я люблю грибы"},
 		{"Вася, запомни, что я люблю шахматы.", "hobby:шахматы", "я люблю шахматы"},
 		{"Запомни: мне проще учиться на конкретных примерах", "learning", "мне проще учиться на конкретных примерах"},
 		{"Запомни что я не люблю шахматы", "dislike:шахматы", "я не люблю шахматы"},
@@ -32,6 +33,21 @@ func TestRememberExplicitViaTurn(t *testing.T) {
 		if tc.key == "dislike:шахматы" && loaded.Rules["hobby:шахматы"] != "" {
 			t.Error("contradictory rule not replaced")
 		}
+	}
+}
+
+func TestRememberWriteToMemoryWording(t *testing.T) {
+	m := dialogMemory(t)
+	h := routes("local", func(context.Context, string, bool, func(string) error) error {
+		t.Error("explicit save went to model")
+		return nil
+	}, memoryRuntime{store: m})
+	if got := dialogTurn(t, h, "запиши в память что я люблю шахматы"); !strings.Contains(got, "Записал в память") {
+		t.Error(got)
+	}
+	loaded, err := openMemory(m.path)
+	if err != nil || loaded.Rules["hobby:шахматы"] != "я люблю шахматы" {
+		t.Fatal("durable favorite was not saved", err)
 	}
 }
 

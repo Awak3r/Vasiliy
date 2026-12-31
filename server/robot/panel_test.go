@@ -34,7 +34,7 @@ func TestPanelLocalAndAudio(t *testing.T) {
 		}
 		return emit("[neutral] Из-за рассеяния света.")
 	}
-	h := panelAPI("127.0.0.1:8791", dialog, worker)
+	h := panelAPI("127.0.0.1:8791", dialog, worker, "")
 	req := func(host, origin, typ string, body []byte) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "http://"+host+"/api/panel/turn?voice=1", bytes.NewReader(body))
 		r.Header.Set("Origin", origin)
@@ -66,7 +66,7 @@ func TestPanelBoardStatus(t *testing.T) {
 		}
 		return []byte("ok"), nil
 	}
-	h := panelAPI("127.0.0.1:8791", nil, worker)
+	h := panelAPI("127.0.0.1:8791", nil, worker, "")
 	r := httptest.NewRequest("GET", "http://127.0.0.1:8791/api/panel/status", nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -86,7 +86,7 @@ func TestPanelIntercomNoModel(t *testing.T) {
 		t.Fatal("intercom entered Codex")
 		return nil
 	}
-	h := panelAPI("127.0.0.1:8791", dialog, worker)
+	h := panelAPI("127.0.0.1:8791", dialog, worker, "")
 	r := httptest.NewRequest("POST", "http://127.0.0.1:8791/api/panel/intercom", strings.NewReader(`{"text":"Привет"}`))
 	r.Header.Set("Origin", "http://127.0.0.1:8791")
 	r.Header.Set("Content-Type", "application/json")

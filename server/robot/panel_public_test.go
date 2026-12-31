@@ -31,6 +31,9 @@ func TestPanelPublicBoundary(t *testing.T) {
 		{"/api/memory", "vasya.awak3r.ru", "GET", scope, "", 404},
 		{"/api/panel/memory-status", "vasya.awak3r.ru", "GET", scope, "", 204},
 		{"/api/panel/memory-status", "vasya.awak3r.ru", "POST", scope, "https://vasya.awak3r.ru", 404},
+		{"/api/panel/memory-records", "vasya.awak3r.ru", "GET", scope, "", 204},
+		{"/api/panel/memory-records", "vasya.awak3r.ru", "GET", "", "", 403},
+		{"/api/panel/memory-records", "vasya.awak3r.ru", "POST", scope, "https://vasya.awak3r.ru", 404},
 		{"/api/memory", "vasya.awak3r.ru", "GET", scope, "https://wrong.example", 403},
 		{"/v1/memory", "vasya.awak3r.ru", "GET", scope, "", 404},
 		{"/api/chat", "vasya.awak3r.ru", "POST", scope, "https://vasya.awak3r.ru", 404},
@@ -47,7 +50,7 @@ func TestPanelPublicBoundary(t *testing.T) {
 			t.Errorf("%s %s: %d != %d", tt.method, tt.path, z.Code, tt.result)
 		}
 	}
-	if called != 3 {
+	if called != 4 {
 		t.Fatal(called)
 	}
 }

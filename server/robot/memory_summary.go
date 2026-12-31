@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 )
 
@@ -51,6 +52,39 @@ func readMemorySummary(path string) (*memorySummary, error) {
 		return nil, errors.New("invalid memory status")
 	}
 	return s, nil
+}
+
+// panelMemoryRecords exposes record text to the authenticated panel owner only.
+func panelMemoryRecords(addr, profile string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || !panelLocal(r, addr) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		prof, err := openMemory(profile)
+		if err != nil {
+			_ = json.NewEncoder(w).Encode(struct {
+				Available bool `json:"available"`
+			}{false})
+			return
+		}
+		records := make([]map[string]any, 0, len(prof.Rules))
+		for k, v := range prof.Rules {
+			records = append(records, map[string]any{"key": k, "text": v, "updated": prof.Updated[k]})
+		}
+		sort.Slice(records, func(i, j int) bool {
+			a, _ := records[i]["updated"].(int64)
+			b, _ := records[j]["updated"].(int64)
+			return a > b || a == b && records[i]["key"].(string) < records[j]["key"].(string)
+		})
+		_ = json.NewEncoder(w).Encode(struct {
+			Available bool             `json:"available"`
+			Enabled   bool             `json:"enabled"`
+			Records   []map[string]any `json:"records"`
+		}{true, prof.Enabled, records})
+	}
 }
 
 func panelMemoryStatus(addr, path string) http.HandlerFunc {

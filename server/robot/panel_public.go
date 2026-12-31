@@ -27,7 +27,7 @@ func publicPanel(host, local, key string, inner http.Handler) http.Handler {
 				http.Redirect(w, r, "/panel", http.StatusTemporaryRedirect)
 				return
 			}
-		case "/panel", "/robot-eyes.html", "/api/panel/status", "/api/panel/memory-status":
+		case "/panel", "/robot-eyes.html", "/api/panel/status", "/api/panel/memory-status", "/api/panel/memory-records":
 			if r.Method == http.MethodGet {
 				break
 			}

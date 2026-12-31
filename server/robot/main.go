@@ -233,9 +233,6 @@ func main() {
 	}
 	personality := flag.String("personality", filepath.Join(filepath.Dir(exe), "personality.md"), "optional robot personality file")
 	flag.Parse()
-	if *panelHost != "" && *profilePath != "" {
-		log.Fatal("public panel cannot open a memory profile")
-	}
 	if *statusPath != "" {
 		if err := checkMemorySummaryPath(*statusPath, *profilePath); err != nil {
 			log.Fatal(err)

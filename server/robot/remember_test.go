@@ -51,6 +51,29 @@ func TestRememberWriteToMemoryWording(t *testing.T) {
 	}
 }
 
+func TestRememberTone(t *testing.T) {
+	for _, tc := range []struct{ input, quote string }{
+		{"я люблю когда ко мне лаского общаются", "я люблю когда ко мне лаского общаются"},
+		{"Запомни, что я люблю, когда со мной ласково общаются.", "я люблю, когда со мной ласково общаются"},
+	} {
+		m := dialogMemory(t)
+		h := routes("local", func(context.Context, string, bool, func(string) error) error {
+			t.Error("tone preference reached the model")
+			return nil
+		}, memoryRuntime{store: m})
+		if got := dialogTurn(t, h, tc.input); !strings.Contains(got, `"text":"Записал в память."`) {
+			t.Errorf("unexpected reply %q", got)
+		}
+		loaded, err := openMemory(m.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.Rules["tone"] != tc.quote || len(loaded.Rules) != 1 {
+			t.Error("tone preference not preserved verbatim")
+		}
+	}
+}
+
 func TestRememberRejectsPrivateAmbiguousAndDisabled(t *testing.T) {
 	m := dialogMemory(t)
 	h := routes("local", func(context.Context, string, bool, func(string) error) error {

@@ -8,15 +8,22 @@ import (
 
 var rememberRequest = regexp.MustCompile(`(?i)^(?:(?:вася|василий|вась|васька|васёк|васек)[, ]+)?(?:запомни|сохрани в памяти|запиши в память)(?:[, :]+(?:что[, :]+)?(.*))?$`)
 
+// Keep the recognized style separate from single-word likes and preserve the original quote.
+var tonePreference = regexp.MustCompile(`(?i)^(?:я люблю|мне нравится),? когда (?:со мной (?:ласково|лаского|мягко|спокойно|тепло|вежливо) (?:говорят|общаются|разговаривают)|ко мне (?:ласково|лаского|мягко|спокойно|тепло|вежливо) (?:обращаются|общаются))$`)
+
 // Explicit commands never rely on a generated promise of persistence. Only
 // small, first-person preferences are saved here; ordinary dialogue still
 // uses the background extractor and its existing retention rules.
 func (m *memory) remember(text string) string {
 	match := rememberRequest.FindStringSubmatch(strings.TrimRight(strings.TrimSpace(text), ".!"))
-	if match == nil {
+	quote := strings.TrimRight(strings.TrimSpace(text), ".!")
+	if match != nil {
+		quote = strings.TrimSpace(match[1])
+	}
+	tone := tonePreference.MatchString(quote)
+	if match == nil && (!tone || privateTurn(text) || !safeRule(quote)) {
 		return ""
 	}
-	quote := strings.TrimSpace(match[1])
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.awaiting = ""
@@ -48,7 +55,9 @@ func (m *memory) remember(text string) string {
 		}
 	} else {
 		lower := strings.ToLower(quote)
-		if strings.HasPrefix(lower, "мне проще учиться ") || strings.HasPrefix(lower, "мне легче учиться ") {
+		if tone {
+			key = "tone"
+		} else if strings.HasPrefix(lower, "мне проще учиться ") || strings.HasPrefix(lower, "мне легче учиться ") {
 			key = "learning"
 		}
 	}

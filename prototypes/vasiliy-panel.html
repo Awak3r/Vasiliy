@@ -21,6 +21,7 @@ button:hover:not(:disabled){background:var(--tone)}#send{background:var(--primar
 #msg{margin-top:8px}#msg:empty{display:none}.output{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}.output button{margin-top:6px}
 .state{margin-bottom:10px}.state div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;padding:8px 0;border-top:1px solid var(--line)}
 .state dd{text-align:right;overflow-wrap:anywhere;color:var(--dim);font-variant-numeric:tabular-nums}.state .ok{color:var(--okay)}
+.rows{list-style:none;padding:0;margin:0 0 10px}.rows li{border-top:1px solid var(--line);padding:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 @media (max-width:620px){main{padding:0}.office{border:0;border-radius:0;min-height:100dvh}.rail{padding:10px 12px 0}.workspace{padding:14px 12px 20px}.links{gap:2px}.links button{padding-inline:9px}}
 </style></head>
 <body><main>
@@ -48,7 +49,7 @@ button:hover:not(:disabled){background:var(--tone)}#send{background:var(--primar
    </section>
    <section id="connection" class="page" hidden aria-labelledby="connection-title">
      <div class="head"><h2 id="connection-title">Подключение</h2></div>
-     <dl class="state"><div><dt>Плата</dt><dd id="board">Проверяем…</dd></div><div><dt>Последняя связь</dt><dd id="last-seen">—</dd></div><div><dt>Прошивка</dt><dd id="firmware">—</dd></div><div><dt>Голосовой мост</dt><dd id="bridge">Проверяем…</dd></div><div><dt>Распознавание</dt><dd id="asr-health">Проверяем…</dd></div><div><dt>Евгений</dt><dd id="tts-health">Проверяем…</dd></div></dl>
+     <dl class="state"><div><dt>Плата</dt><dd id="board">Проверяем…</dd></div><div><dt>Последняя связь</dt><dd id="last-seen">—</dd></div><div><dt>Прошивка</dt><dd id="firmware">—</dd></div><div><dt>Голосовой мост</dt><dd id="bridge">Проверяем…</dd></div><div><dt>Распознавание</dt><dd id="asr-health">Проверяем…</dd></div><div><dt>Синтез речи</dt><dd id="tts-health">Проверяем…</dd></div></dl>
      <button id="refresh" type="button">Проверить ещё раз</button>
    </section>
  </div>
@@ -105,22 +106,17 @@ $('question').oninput=count;
 $('test').onsubmit=e=>{e.preventDefault();if(handset.matches)$('question').blur();sendMessage()};
 $('cancel-message').onclick=()=>sendMessage(true);
 count();refreshIntercom();setInterval(()=>{if(!document.hidden&&!$('check').hidden)refreshIntercom()},3000);
-const memoryLabels={hobby:'Увлечение',dislike:'Чего избегать',goal:'Цель',learning:'Как объяснять',event:'Событие',story:'Разговор',plan:'План',project:'Проект',address:'Обращение',tone:'Тон',brevity:'Длина ответа',humor:'Шутки',support:'Поддержка',asked:'Уже спросил'};
-const memoryDate=new Intl.DateTimeFormat('ru',{dateStyle:'short',timeStyle:'short'});
 let checkingMemory=false;
 async function memoryStatus(){
  if(checkingMemory)return;checkingMemory=true;
  try {
-  const [state,records]=await Promise.all([request('/api/panel/memory-status'),request('/api/panel/memory-records')]);
-  if(!state.available||!records.available)throw new Error('Memory unavailable');
+  const state=await request('/api/panel/memory-records');
+  if(!state.available||!Array.isArray(state.records))throw new Error('Memory unavailable');
   $('memory-enabled').textContent=state.enabled?'Включена':'Выключена';
-  $('memory-count').textContent=String(state.count);
+  $('memory-count').textContent=String(state.records.length);
   const list=$('memory-records');list.replaceChildren();
-  for(const r of records.records){
-   const item=document.createElement('li'),meta=document.createElement('span'),text=document.createElement('p');
-   const [kind]=r.key.split(':',1);
-   meta.textContent=(memoryLabels[kind]||kind)+(r.updated?' · '+memoryDate.format(new Date(r.updated)):'');
-   text.textContent=r.text;item.append(meta,text);list.append(item);
+  for(const record of state.records){
+   const item=document.createElement('li');item.textContent=record.text;list.append(item);
   }
  } catch {
   $('memory-enabled').textContent='Нет данных от Васи';

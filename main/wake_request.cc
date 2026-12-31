@@ -92,7 +92,9 @@ Result Check(Job& job, const std::atomic<uint32_t>& epoch, Hit on_hit) {
     auto after_open = before_open;
     auto after_headers = before_open;
     wake_diag::Note(wake_diag::Request);
-    const bool standby = WebsocketProtocol::CheckWakeStandby(body, ws_reply, after_open);
+    // The existing standby bridge only accepts up to two seconds.
+    const bool standby = job.bytes <= 2 * 16000 * 2 &&
+                         WebsocketProtocol::CheckWakeStandby(body, ws_reply, after_open);
     if (standby) {
         after_headers = esp_timer_get_time();
         if (ws_reply.size() >= 3 + sizeof(reply) && ws_reply.starts_with("WA1")) {
@@ -124,6 +126,7 @@ Result Check(Job& job, const std::atomic<uint32_t>& epoch, Hit on_hit) {
             }
         }
     }
+    auto action = wake_decision::Action::Miss;
     return wake_decision::Finish([&]() {
         if (got != sizeof(reply)) {
             ESP_LOGW("Wake", "status=%d bytes=%u", status, static_cast<unsigned>(got));
@@ -131,11 +134,12 @@ Result Check(Job& job, const std::atomic<uint32_t>& epoch, Hit on_hit) {
         }
         uint8_t decision[17]{};
         if (psa_aead_decrypt(out.id, PSA_ALG_GCM, reply, 12, header, sizeof(header), reply + 12, 17,
-                             decision, sizeof(decision), &written) != PSA_SUCCESS || written != 1 || decision[0] > 1) {
+                             decision, sizeof(decision), &written) != PSA_SUCCESS || written != 1 || !wake_decision::KnownAction(decision[0])) {
             ESP_LOGW("Wake", "decision authentication failed");
             return Result::Error;
         }
-        return decision[0] == 1 ? Result::Hit : Result::Miss;
+        action = static_cast<wake_decision::Action>(decision[0]);
+        return action == wake_decision::Action::Miss ? Result::Miss : Result::Hit;
     }, [&]() { if (http) http->Close(); }, [&]() {
         const auto verified = esp_timer_get_time();
         // Relay timing is diagnostic only; the verdict still requires authentication.
@@ -143,7 +147,7 @@ Result Check(Job& job, const std::atomic<uint32_t>& epoch, Hit on_hit) {
         const wake_diag::HitTiming timing{wake_diag::Millis(before_open - job.start),
             wake_diag::Millis(after_open - before_open), wake_diag::Millis(after_headers - after_open),
             wake_diag::Millis(verified - after_headers), 0, service.asr_ms, service.gate_ms, standby};
-        on_hit(timing, verified);
+        on_hit(timing, verified, action);
     });
 }
 }  // namespace
@@ -176,9 +180,9 @@ void Application::QueueWakeCheck(const int16_t* pcm, int count) {
                 auto* work = static_cast<Job*>(arg);
                 const auto epoch = work->epoch;
                 const auto started = work->start;
-                auto result = Check(*work, app.wake_epoch_, [&app, epoch, started](wake_diag::HitTiming timing, int64_t verified) {
+                auto result = Check(*work, app.wake_epoch_, [&app, epoch, started](wake_diag::HitTiming timing, int64_t verified, wake_decision::Action action) {
                     wake_diag::Note(wake_diag::Hit);
-                    app.Schedule([&app, epoch, started, timing, verified]() mutable {
+                    app.Schedule([&app, epoch, started, timing, verified, action]() mutable {
                         const auto now = esp_timer_get_time();
                         const auto age = now - started;
                         timing.dispatch_ms = wake_diag::Millis(now - verified);
@@ -194,6 +198,13 @@ void Application::QueueWakeCheck(const int16_t* pcm, int count) {
                         }
                         wake_diag::Note(wake_diag::HitApplied);
                         ESP_LOGI("Wake", "hit applied ms=%ld", long(age / 1000));
+                        if (action == wake_decision::Action::OneMinuteTimer) {
+                            if (wake_decision::CanStartTimer(app.local_timer_.View().phase == local_timer::Phase::Off)) {
+                                app.local_timer_.Apply(local_timer::Command{60, {}}, now);
+                                app.PublishLocalTimer();
+                            }
+                            return;  // A complete command does not open the microphone again.
+                        }
                         app.play_popup_on_listening_ = true;
                         app.HandleToggleChatEvent();
                     });

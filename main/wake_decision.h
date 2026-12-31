@@ -3,6 +3,10 @@
 
 namespace wake_decision {
 enum class Result { Error, Miss, Hit };
+// The authenticated reply carries a fixed action, not executable text.
+enum class Action : uint8_t { Miss = 0, Listen = 1, OneMinuteTimer = 2 };
+constexpr bool KnownAction(uint8_t raw) { return raw <= static_cast<uint8_t>(Action::OneMinuteTimer); }
+constexpr bool CanStartTimer(bool timer_off) { return timer_off; }
 enum class DropReason { None, Epoch, Expired, State, Playback };
 inline constexpr int64_t kFreshUs = 4'500'000;
 

@@ -9,7 +9,7 @@ int main() {
         while(n--) {
             if (clip.Feed(block,512,speech)) {
                 ++hits;
-                assert(clip.Size() >= 3200 && clip.Size() <= 32000);
+                assert(clip.Size() >= 3200 && clip.Size() <= WakeClip::kMax);
                 assert(clip.Data()[0] != 777);
                 clip.Reset();
             }
@@ -24,6 +24,8 @@ int main() {
     assert(!feed(3,false,0));
     assert(!feed(4,true,300));
     assert(feed(10,false,0)==1);
+    assert(!feed(75,true,400));
+    assert(feed(6,false,0)==1);
     assert(!feed(130,true,400));
     assert(!feed(10,false,0));
     assert(!feed(15,true,700));

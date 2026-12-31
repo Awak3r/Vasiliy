@@ -19,11 +19,14 @@ func TestSealedWake(t *testing.T) {
 	calls := 0
 	pcm := bytes.Repeat([]byte{0x36, 0x12}, 8000)
 	longPCM := bytes.Repeat([]byte{0x78, 0x56}, 30720)
+	commandPCM := bytes.Repeat([]byte{0x42, 0x12}, 44800)
 	asr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		original, paddedSize := pcm, 21120
 		if calls == 2 {
 			original, paddedSize = longPCM, 64000
+		} else if calls == 3 {
+			original, paddedSize = commandPCM, 94720
 		}
 		body, err := io.ReadAll(r.Body)
 		want := append(bytes.Clone(original), make([]byte, paddedSize-len(original))...)
@@ -32,8 +35,10 @@ func TestSealedWake(t *testing.T) {
 		}
 		if calls == 1 {
 			fmt.Fprint(w, `{"text":"Вася"}`)
-		} else {
+		} else if calls == 2 {
 			fmt.Fprint(w, `{"text":"Вася поставил таймер"}`)
+		} else {
+			fmt.Fprint(w, `{"text":"Вася, поставь таймер на минуту."}`)
 		}
 	}))
 	defer asr.Close()
@@ -94,7 +99,14 @@ func TestSealedWake(t *testing.T) {
 	if e != nil || !bytes.Equal(v, []byte{0}) {
 		t.Fatalf("mention led to an activation: %v", e)
 	}
-	if calls != 2 {
+	commandRequest := seal(0, commandPCM)
+	commandReply := send(commandRequest, 200)
+	v, e = a.Open(nil, commandReply[:12], commandReply[12:], commandRequest[:20])
+	if e != nil || !bytes.Equal(v, []byte{2}) {
+		t.Fatalf("missing one-minute timer command: %v", e)
+	}
+	send(commandRequest, 401)
+	if calls != 3 {
 		t.Fatalf("expected one ASR call per accepted request, got %d", calls)
 	}
 	request[0] ^= 1

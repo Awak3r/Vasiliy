@@ -7,7 +7,7 @@
 class WakeClip {
 public:
     static constexpr int kBlock = 512;
-    static constexpr int kMax = 60 * kBlock;
+    static constexpr int kMax = 100 * kBlock;
     static constexpr int kPreroll = 5 * kBlock;
     void Reset() {
         std::fill_n(pcm_, size_, 0);

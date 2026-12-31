@@ -83,3 +83,26 @@ class BackendTests(unittest.TestCase):
    self.assertEqual(site.calls,["vasiliy-fx-gate"])
    self.assertEqual(site.pid(w.VOICE),old_voice)
    self.assertEqual(site.targets["vasiliy-fx-gate"].read_bytes(),next_pair[1])
+
+
+ def test_voice_switch_only_after_proven_closed_and_expired_ota(self):
+  for scenario in ('confirmed', 'future', 'mismatch', 'no-exact-log', 'offered'):
+   with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as d:
+    site=Site(Path(d)); site.ota=site.root/'ota'; site.ota.mkdir()
+    raw=bytearray(8192); raw[0]=0xe9; raw[12:14]=b'\x09\x00'; raw[32:36]=b'\x32\x54\xcd\xab'
+    raw[48:54]=b'2.6.32'; raw[80:88]=b'xiaozhi\x00'; raw[176:208]=bytes(range(32)); raw[220:236]=b'quandong-s3-dev\x00'
+    image=w.describe(bytes(raw)); archive=site.ota/image.digest; archive.write_bytes(raw); archive.chmod(0o600)
+    until=w.utc(w.now()+w.dt.timedelta(minutes=1) if scenario=='future' else w.now()-w.dt.timedelta(minutes=1))
+    env={'VOICE_OTA_IMAGE':str(archive),'VOICE_OTA_SHA256':image.digest,'VOICE_OTA_FROM':'2.6.31','VOICE_OTA_UNTIL':until}
+    status={'phase':'offered' if scenario=='offered' else 'boot_confirmed','from':'2.6.31','to':'2.6.33' if scenario=='mismatch' else image.version,'deadline':until,'voice_active':False,'intercom_state':'empty'}
+    site.voice_env=lambda _: env if site.pid(w.VOICE)==1 else {}
+    site.ota_status=lambda: status if site.pid(w.VOICE)==1 else {'phase':'inactive','voice_active':False,'intercom_state':'empty'}
+    site.verify_base=lambda pid, base, loaded, live: 'legacy marker' if scenario=='no-exact-log' else 'exact authenticated version/ELF log'
+    site.idle=lambda expected: self.assertEqual(expected,image.version)
+    old=[site.old[r] for r in site.targets]; cand=[elf(b'new voice'),old[1]]
+    run=lambda: w.deploy_backend(site,tuple(map(w.sha,old)),tuple(map(w.sha,cand)),cand)
+    if scenario=='confirmed':
+     run(); self.assertEqual(site.calls,[w.VOICE])
+    else:
+     with self.assertRaises(w.Refuse): run()
+     self.assertEqual(site.calls,[])

@@ -544,6 +544,36 @@ def backend_elf(data):
     return sha(data)
 
 
+def confirmed_expired_release(site, pid, env, status):
+    # Expiry alone cannot prove that a transfer ended. Require the exact
+    # archived image, the loaded transaction, and fresh authenticated boot.
+    if not env or not status or status["phase"] != "boot_confirmed":
+        return False
+    digest = env.get("VOICE_OTA_SHA256", "")
+    deadline = env.get("VOICE_OTA_UNTIL", "")
+    if (not re.fullmatch(HEX, digest) or status.get("deadline") != deadline or
+            status.get("from") != env.get("VOICE_OTA_FROM")):
+        return False
+    try:
+        until = dt.datetime.fromisoformat(deadline.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if until.tzinfo is None or now() <= until:
+        return False
+    archive = site.ota / digest
+    if str(archive) != env.get("VOICE_OTA_IMAGE") or not private_regular(archive):
+        return False
+    if not 8192 <= archive.stat().st_size <= MAX_IMAGE:
+        return False
+    image = describe(archive.read_bytes())
+    if image.digest != digest or image.version != status.get("to"):
+        return False
+    if site.verify_base(pid, image, env, status) != "exact authenticated version/ELF log":
+        return False
+    site.idle(image.version)
+    return True
+
+
 def backend_preflight(site, old_pins=None, *, gate_only=False):
     paths = (site.root / "current/voice", site.root / "fx/fxvoice")
     live = {role: site.pid(role) for role in (VOICE, *SIBLINGS)}
@@ -556,9 +586,12 @@ def backend_preflight(site, old_pins=None, *, gate_only=False):
     # The running bridge retains its env after an exact authenticated target
     # boot. A gate-only swap can leave that closed transaction untouched.
     completed_gate_only = bool(gate_only and status and status["phase"] == "boot_confirmed")
-    if os.path.lexists(site.window) or (env and not completed_gate_only):
-        raise Refuse("OTA config present in file or process; do not restart")
-    if status is not None and ((status["phase"] != "inactive" and not completed_gate_only) or
+    if os.path.lexists(site.window):
+        raise Refuse("OTA config present in file; do not restart")
+    finished = completed_gate_only or confirmed_expired_release(site, live[VOICE], env, status)
+    if env and not finished:
+        raise Refuse("OTA config present in process; do not restart")
+    if status is not None and ((status["phase"] != "inactive" and not finished) or
                                status["voice_active"] or status["intercom_state"] not in IDLE):
         raise Refuse("OTA, voice session or intercom is active")
     if site.status("board", "telemetry").get("connected") is not False:

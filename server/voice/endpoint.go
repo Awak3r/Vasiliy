@@ -33,8 +33,16 @@ var subjectWord = regexp.MustCompile(`^(?:` +
 	`листья|листва|трава|деревья|дерево|цветы|растения|лес|грибы|самолёты|самолеты|самолёт|самолет|ракеты|машины)$`)
 var instrumentalPlural = regexp.MustCompile(`^[а-яё]{2,}(?:ами|ями)$`)
 
+// A few standalone adjective clauses do not have a final verb. Keep this
+// closed set; an unknown adjective or trailing context keeps the full pause.
+var closedCausalProperty = regexp.MustCompile(`^почему (?:небо голубое|снег белый|море сол[её]ное)$`)
+
 func causalClause(q string) bool {
-	w := strings.Fields(strings.TrimPrefix(strings.TrimPrefix(q, "вася "), "василий "))
+	q = strings.TrimPrefix(strings.TrimPrefix(q, "вася "), "василий ")
+	if closedCausalProperty.MatchString(q) {
+		return true
+	}
+	w := strings.Fields(q)
 	if len(w) < 3 || w[0] != "почему" {
 		return false
 	}
